@@ -38,7 +38,7 @@ use tracing::{debug, error, warn};
 
 use crate::{
     block_assembler::BlockAssembler,
-    cache::FlashblockCache,
+    cache::{FlashblockCache, StreamState},
     error::{ExecutionError, ProtocolError, ProviderError, StateProcessorError},
     metrics::Metrics,
     payload::FlashBlock,
@@ -283,6 +283,17 @@ where
             return;
         }
 
+        if self.cache.lock().await.observe(&flashblock) == StreamState::Closed {
+            debug!(
+                message = "ignoring a flashblock of a closed stream",
+                block_number = flashblock.metadata.block_number,
+                flashblock_index = flashblock.index,
+                payload_id = %flashblock.payload_id,
+            );
+            self.metrics.unexpected_block_order.increment(1);
+            return;
+        }
+
         let started = Instant::now();
         let result = self.process_flashblock(prev_pending_blocks.clone(), &flashblock);
         self.metrics.block_processing_duration.record(started.elapsed().as_secs_f64());
@@ -319,16 +330,8 @@ where
                         }
                     }
                     StateProcessorError::MissingFirstFlashblock => {
-                        let mut cache = self.cache.lock().await;
-                        if flashblock.index > 0 &&
-                            cache.has_flashblock(
-                                flashblock.metadata.block_number,
-                                flashblock.index - 1,
-                            ) &&
-                            cache.insert(flashblock)
-                        {
-                            return;
-                        }
+                        // Held only behind the cached flashblocks of its own stream.
+                        self.cache.lock().await.insert(flashblock);
                         return;
                     }
                     _ => {}
@@ -560,6 +563,18 @@ where
                 );
                 // No previous snapshot: its bundle state holds the replaced payload's writes.
                 self.build_pending_state(None, &vec![flashblock.clone()])
+            }
+            SequenceValidationResult::OtherPayloadForCurrentBlock => {
+                // The cache ignores the flashblocks of replaced payloads, so this payload is
+                // newer than the one the node holds, and the node lacks its base.
+                self.metrics.unexpected_block_order.increment(1);
+                error!(
+                    message = "Received a later Flashblock of another payload for the current block, zeroing Flashblocks until we receive a base Flashblock",
+                    curr_block = %pending_blocks.latest_block_number(),
+                    flashblock_index = %flashblock.index,
+                    payload_id = %flashblock.payload_id,
+                );
+                Ok(None)
             }
             SequenceValidationResult::Duplicate => {
                 // We have received a duplicate flashblock for the current block

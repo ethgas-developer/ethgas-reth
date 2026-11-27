@@ -34,7 +34,7 @@ mod block_assembler;
 pub use block_assembler::{AssembledBlock, BlockAssembler};
 
 pub mod cache;
-pub use cache::FlashblockCache;
+pub use cache::{FlashblockCache, StreamState};
 
 pub mod processor;
 pub use processor::{StateProcessor, StateUpdate};

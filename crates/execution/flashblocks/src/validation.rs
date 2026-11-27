@@ -16,6 +16,9 @@ pub enum SequenceValidationResult {
     /// First flashblock (index 0) of a new payload for the current block. After an empty slot
     /// the builder builds the same block number again, with a new base.
     NewPayloadForCurrentBlock,
+    /// A later flashblock (index above 0) of a payload other than the current block's. It cannot
+    /// join the current block's flashblocks, and its own base is not applied.
+    OtherPayloadForCurrentBlock,
     /// Duplicate flashblock (same block and index) - should be ignored.
     Duplicate,
     /// Non-sequential index within the same block - indicates missed flashblocks.
@@ -43,6 +46,7 @@ impl FlashblockSequenceValidator {
     ///
     /// Returns the appropriate [`SequenceValidationResult`] based on:
     /// - Same block, index 0, new payload → `NewPayloadForCurrentBlock`
+    /// - Same block, later index, other payload → `OtherPayloadForCurrentBlock`
     /// - Same block, index + 1 → `NextInSequence`
     /// - Next block, index 0 → `FirstOfNextBlock`
     /// - Same block and index → `Duplicate`
@@ -62,6 +66,11 @@ impl FlashblockSequenceValidator {
             incoming_payload_id != latest_payload_id
         {
             SequenceValidationResult::NewPayloadForCurrentBlock
+        // A later flashblock of another payload for the current block
+        } else if incoming_block_number == latest_block_number &&
+            incoming_payload_id != latest_payload_id
+        {
+            SequenceValidationResult::OtherPayloadForCurrentBlock
         // Next flashblock within the current block
         } else if incoming_block_number == latest_block_number &&
             incoming_index == latest_flashblock_index + 1

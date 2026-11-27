@@ -947,6 +947,109 @@ mod tests {
         assert_eq!(pending.header.beneficiary, new_fee_recipient);
         assert_eq!(pending.transactions.len(), 1);
         assert!(test.pending_account(User::Alice).is_none());
+
+        // A late flashblock of the replaced payload changes nothing.
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 2)
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Charlie,
+                    User::Bob,
+                    300,
+                )])
+                .build(),
+        )
+        .await;
+        let pending = test.flashblocks.get_pending_blocks().get_block(true).expect("block");
+        assert_eq!(
+            pending.transactions.len(),
+            1,
+            "the late flashblock of the old payload is ignored"
+        );
+
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 1)
+                .with_payload_id(PayloadId::new([1; 8]))
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Alice,
+                    User::Bob,
+                    200,
+                )])
+                .build(),
+        )
+        .await;
+        assert_eq!(test.pending_account(User::Alice).expect("the new payload goes on").nonce, 1);
+
+        // The node never saw the first flashblock of this payload. Its next flashblock must not
+        // join the payload the node holds, and the builder has left that payload.
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 2)
+                .with_payload_id(PayloadId::new([2; 8]))
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Charlie,
+                    User::Bob,
+                    400,
+                )])
+                .build(),
+        )
+        .await;
+        assert!(test.flashblocks.get_pending_blocks().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_a_restarted_cached_payload_replays_alone() {
+        reth_tracing::init_test_tracing();
+        let mut test = TestHarness::new();
+
+        // Block 2 has no canonical parent yet, so its flashblocks wait in the cache.
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test).with_canonical_block_number(1).build(),
+        )
+        .await;
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 1)
+                .with_canonical_block_number(1)
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Alice,
+                    User::Bob,
+                    100,
+                )])
+                .build(),
+        )
+        .await;
+        // The builder starts block 2 again.
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test)
+                .with_canonical_block_number(1)
+                .with_payload_id(PayloadId::new([3; 8]))
+                .build(),
+        )
+        .await;
+        assert!(test.flashblocks.get_pending_blocks().is_none());
+
+        test.new_canonical_block(vec![]).await;
+
+        let pending = test
+            .flashblocks
+            .get_pending_blocks()
+            .get_block(true)
+            .expect("the new payload replayed");
+        assert_eq!(pending.header.number, 2);
+        assert_eq!(pending.transactions.len(), 1, "only the new payload's base transaction");
+        assert!(test.pending_account(User::Alice).is_none());
+
+        // After the replay, a late flashblock of the old payload still changes nothing.
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 2)
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Charlie,
+                    User::Bob,
+                    100,
+                )])
+                .build(),
+        )
+        .await;
+        let pending = test.flashblocks.get_pending_blocks().get_block(true).expect("block");
+        assert_eq!(pending.transactions.len(), 1);
     }
 
     #[tokio::test]

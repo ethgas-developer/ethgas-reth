@@ -1,8 +1,9 @@
 //! Cache for flashblocks that arrive before their canonical block.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use alloy_primitives::BlockNumber;
+use alloy_rpc_types_engine::PayloadId;
 
 use crate::payload::FlashBlock;
 
@@ -11,15 +12,40 @@ use crate::payload::FlashBlock;
 /// to avoid unbounded memory growth during syncing.
 const MAX_CACHE_AHEAD_BLOCKS: u64 = 5;
 
+/// Whether a flashblock belongs to a stream that the node can still apply.
+///
+/// A stream is the flashblocks of one build: one payload id, from index 0 on. When the builder
+/// starts a block again, a new stream starts, and the old build can still send late flashblocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamState {
+    /// The block's current stream, or a stream the node sees for the first time.
+    Open,
+    /// A stream seen before that is not the block's current stream: a newer stream replaced it,
+    /// or the node lacks its index 0. The node ignores its flashblocks.
+    Closed,
+}
+
+/// The streams of one block.
+#[derive(Debug, Default)]
+struct BlockStreams {
+    /// The stream whose index 0 arrived last, unless a newer stream came without its index 0.
+    current: Option<PayloadId>,
+    /// Every stream seen for this block, `current` included.
+    seen: HashSet<PayloadId>,
+    /// Flashblocks of `current` that wait for their parent, by index, from index 0 without a gap.
+    held: BTreeMap<u64, FlashBlock>,
+}
+
 /// Buffers flashblocks that arrive before their parent canonical block has been
 /// processed. Once the canonical block lands, the caller drains the
 /// corresponding entries and feeds them through normal execution.
+///
+/// It also records the streams of each block, so that a restarted build replaces the old one
+/// both here and in the pending state.
 #[derive(Debug)]
 pub struct FlashblockCache {
-    /// Flashblocks keyed by block number, then by flashblock index. Using a
-    /// nested map deduplicates by index — a later flashblock with the same
-    /// index silently replaces the earlier one.
-    entries: HashMap<BlockNumber, HashMap<u64, FlashBlock>>,
+    /// The streams of each block number inside the cache window.
+    entries: HashMap<BlockNumber, BlockStreams>,
 
     /// The latest canonical block number we have observed, used to decide
     /// whether a flashblock is close enough to cache.
@@ -32,11 +58,6 @@ impl FlashblockCache {
         Self { entries: HashMap::new(), latest_canonical: Some(latest_canonical) }
     }
 
-    /// Returns `true` when the flashblock is cached.
-    pub fn has_flashblock(&self, block_number: BlockNumber, index: u64) -> bool {
-        self.entries.get(&block_number).and_then(|by_index| by_index.get(&index)).is_some()
-    }
-
     /// Returns `true` when the flashblock's block number is within
     /// [`MAX_CACHE_AHEAD_BLOCKS`] of the latest known canonical block and is
     /// therefore eligible for caching.
@@ -47,30 +68,59 @@ impl FlashblockCache {
         }
     }
 
+    /// Records the stream of `flashblock` and returns whether the node can still apply it.
+    ///
+    /// A stream not seen before is newer than every stream seen for the block, so it closes them
+    /// and drops their held flashblocks. With index 0 it becomes the block's current stream. With
+    /// a later index the node lacks its start, so the block has no current stream until a new one
+    /// starts, and the stream's next flashblocks are closed too. Blocks beyond the cache window
+    /// are not recorded.
+    pub fn observe(&mut self, flashblock: &FlashBlock) -> StreamState {
+        let block_number = flashblock.metadata.block_number;
+        if !self.is_cacheable(block_number) {
+            return StreamState::Open;
+        }
+        let streams = self.entries.entry(block_number).or_default();
+        let payload_id = flashblock.payload_id;
+        if streams.current == Some(payload_id) {
+            return StreamState::Open;
+        }
+        if !streams.seen.insert(payload_id) {
+            return StreamState::Closed;
+        }
+        streams.current = (flashblock.index == 0).then_some(payload_id);
+        streams.held.clear();
+        StreamState::Open
+    }
+
     /// Inserts a flashblock into the cache.
     ///
-    /// Returns `true` if the flashblock was cached, `false` if it was rejected
-    /// because its block number exceeds the cache-ahead limit.
+    /// Returns `true` if the flashblock was cached. It is not when its block number exceeds the
+    /// cache-ahead limit, when it is not a flashblock of the block's current stream, or when a
+    /// later index arrives without the index before it.
     pub fn insert(&mut self, flashblock: FlashBlock) -> bool {
         let block_number = flashblock.metadata.block_number;
         if !self.is_cacheable(block_number) {
             return false;
         }
-        let min_block_number_to_retain = block_number.saturating_sub(MAX_CACHE_AHEAD_BLOCKS);
-        self.entries.retain(|&bn, _| bn > min_block_number_to_retain);
-        self.entries.entry(block_number).or_default().insert(flashblock.index, flashblock);
+        self.observe(&flashblock);
+        let Some(streams) = self.entries.get_mut(&block_number) else { return false };
+        let follows = flashblock.index == 0 || streams.held.contains_key(&(flashblock.index - 1));
+        if streams.current != Some(flashblock.payload_id) || !follows {
+            return false;
+        }
+        streams.held.insert(flashblock.index, flashblock);
         true
     }
 
-    /// Drains all cached flashblocks for the given block number, returning them
-    /// sorted by index. Returns an empty `Vec` when nothing is cached.
+    /// Takes the cached flashblocks for the given block number, sorted by index. Returns an empty
+    /// `Vec` when nothing is cached. The block's streams stay recorded, so that a late flashblock
+    /// of an older stream stays closed after the replay.
     pub fn drain(&mut self, block_number: BlockNumber) -> Vec<FlashBlock> {
-        let Some(by_index) = self.entries.remove(&block_number) else {
-            return Vec::new();
-        };
-        let mut flashblocks: Vec<FlashBlock> = by_index.into_values().collect();
-        flashblocks.sort_by_key(|fb| fb.index);
-        flashblocks
+        self.entries
+            .get_mut(&block_number)
+            .map(|streams| std::mem::take(&mut streams.held).into_values().collect())
+            .unwrap_or_default()
     }
 
     /// Updates the latest canonical block number and evicts any cached entries
@@ -80,20 +130,20 @@ impl FlashblockCache {
         self.entries.retain(|&bn, _| bn > block_number);
     }
 
-    /// Returns the number of distinct block numbers currently cached.
+    /// Returns the number of distinct block numbers with cached flashblocks.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.values().filter(|streams| !streams.held.is_empty()).count()
     }
 
-    /// Returns `true` when the cache holds no entries.
+    /// Returns `true` when the cache holds no flashblocks.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
     }
 
     /// Returns the total number of individual flashblocks cached across all
     /// block numbers.
     pub fn total_flashblocks(&self) -> usize {
-        self.entries.values().map(|by_index| by_index.len()).sum()
+        self.entries.values().map(|streams| streams.held.len()).sum()
     }
 }
 
@@ -123,8 +173,8 @@ mod tests {
     fn insert_and_drain() {
         let mut cache = FlashblockCache::new(10);
 
-        assert!(cache.insert(make_flashblock(11, 1)));
         assert!(cache.insert(make_flashblock(11, 0)));
+        assert!(cache.insert(make_flashblock(11, 1)));
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.total_flashblocks(), 2);
 
@@ -134,6 +184,29 @@ mod tests {
         assert_eq!(drained[0].index, 0);
         assert_eq!(drained[1].index, 1);
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn a_new_stream_replaces_the_held_stream() {
+        let mut cache = FlashblockCache::new(10);
+        let of_stream = |payload_id: u8, index| FlashBlock {
+            payload_id: PayloadId::new([payload_id; 8]),
+            ..make_flashblock(11, index)
+        };
+
+        assert!(cache.insert(of_stream(1, 0)));
+        assert!(cache.insert(of_stream(1, 1)));
+        assert!(cache.insert(of_stream(2, 0)));
+        // The replaced stream is closed, and its flashblocks are never held again.
+        assert_eq!(cache.observe(&of_stream(1, 2)), StreamState::Closed);
+        assert!(!cache.insert(of_stream(1, 0)));
+
+        let drained: Vec<_> = cache
+            .drain(11)
+            .into_iter()
+            .map(|flashblock| (flashblock.payload_id, flashblock.index))
+            .collect();
+        assert_eq!(drained, vec![(PayloadId::new([2; 8]), 0)]);
     }
 
     #[test]

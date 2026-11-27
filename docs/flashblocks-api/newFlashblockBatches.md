@@ -124,9 +124,9 @@ wait for the next flashblock to know this one is done.
 **A gap in `flashblockIndex` within a block means you missed a flashblock**, for example because
 your client fell behind. See the limits below.
 
-**`flashblockIndex` back at `0x0` on the same `blockNumber` means the builder started the block
-again.** Discard what you collected from the earlier build: its transactions can land in another
-order, or not at all.
+**`flashblockIndex` back at `0x0` on the same or a lower `blockNumber` means the builder started
+that block again.** Discard what you collected from the earlier build of that block and of the
+blocks after it: its transactions can land in another order, or not at all.
 
 **`transactionIndex` and `logIndex` count from the start of the block**, not from the start of the
 flashblock.

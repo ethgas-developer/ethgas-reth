@@ -22,9 +22,10 @@ By default, reth builds `pending` from its mempool. This node never does.
 
 The node has a pre-confirmed block while it holds usable flashblocks for a block after the latest
 block. It has none when it runs without `--flashblocks-url`, while it syncs, before the builder
-sends the first flashblock of the next block, and after it
-[rejects a flashblock](#rejected-flashblocks). After a restart the node counts as syncing until its
-consensus client makes a new block canonical.
+sends the first flashblock of the next block, after it
+[rejects a flashblock](#rejected-flashblocks), and while it waits for the block that the builder
+builds on ([At a block boundary](#at-a-block-boundary)). After a restart the node counts as syncing
+until its consensus client makes a new block canonical.
 
 ## Methods
 
@@ -122,9 +123,10 @@ reth.
 
 ## How the node builds the pre-confirmed block
 
-The node executes the transactions of each flashblock on top of the latest block, in the block
-environment of the block the builder is building. Nonces, code, storage and call results at
-`pending` come from this execution.
+The node executes the transactions of each flashblock on top of the block that the builder builds
+on, in the block environment of the block the builder is building. That block is the latest block,
+or a pre-confirmed block before it ([At a block boundary](#at-a-block-boundary)). Nonces, code,
+storage and call results at `pending` come from this execution.
 
 The receipts come from the builder: status, gas used and logs. The node rejects a flashblock when a
 receipt's status differs from its own execution of the transaction.
@@ -133,13 +135,14 @@ receipt's status differs from its own execution of the transaction.
 reported one. Every other balance comes from the node's execution, including the balance in
 `eth_getAccountInfo`.
 
-The pre-confirmed state does not include two parts of the sealed block:
+The pre-confirmed state of a block does not include two parts of the sealed block:
 
-- the block's withdrawals
+- the block's withdrawals, until the next pre-confirmed block starts on this block
 - the transactions the builder adds when it seals the block, such as its payment to the fee
   recipient
 
-They show at `pending` after the node imports the sealed block.
+Both show at `pending` after the node imports the sealed block, or earlier when the builder streams
+the seal of the block as its last flashblock.
 
 ## Rejected flashblocks
 
@@ -159,19 +162,39 @@ and simulation methods answer `pending` from the block being imported. The block
 `eth_getTransactionByBlockNumberAndIndex` and `eth_getLogs`) keep the pre-confirmed block. This
 lasts until the block is canonical.
 
-**The builder starts block N+1 before the node imports block N.** The pre-confirmed block is then
-N+1 on top of the flashblocks of N. Those flashblocks do not include the transactions the builder
-adds when it seals N, such as its payment to the fee recipient. Until the node imports N, state and
-calls at `pending` do not include those transactions, and `BLOCKHASH(N)` reads 0. The block methods
-describe N+1 alone: its `number` is the latest block's plus 2, and its `parentHash` names N, which
-the node does not have yet. N's pre-confirmed transactions stay readable by hash. In this window,
-`eth_getLogs` from `pending` to `pending` returns the logs of both blocks.
+**The builder starts block N+1 before the node imports block N.** When N+1 builds on the flashblocks
+of N that the node holds, the pre-confirmed block is N+1 on top of them, at once. Unless the builder
+streamed the seal of N as its last flashblock, those flashblocks do not include the transactions
+the builder adds when it seals N, such as its payment to the fee recipient. Until the node imports
+N, state and calls at `pending` then do not include those transactions. They include N's
+withdrawals. A call at `pending` reads 0 from `BLOCKHASH(N)` until the node imports N. The block
+methods describe N+1 alone: its `number` is the latest block's plus 2, and its `parentHash` names
+N, which the node does not have yet. N's pre-confirmed transactions stay readable by hash. In this
+window, `eth_getLogs` from `pending` to `pending` returns the logs of both blocks.
 
-**The builder starts the block again.** When the first flashblock of a new payload arrives for the
-block the node holds, the node drops the flashblocks it held and builds the pre-confirmed block from
-the new one. A pre-confirmed transaction that the new build does not hold then has no receipt, and
-the `pending` nonce of its sender can fall back. The subscriptions stream the block again from its
-first flashblock, so transactions and logs can arrive a second time, with new indexes.
+**The builder builds on a block that the node does not have.** The first flashblock of each block
+names the parent block. When the node has no block with that hash at that height, and holds no
+pre-confirmed block there that can be that parent, it drops the pre-confirmed block at once. This
+happens, for example, when the builder starts a block on another builder's block before this node
+imports it. The node then holds the new flashblocks and has no pre-confirmed block until it has the
+parent. With the parent, it applies the held flashblocks, and the subscriptions stream them at
+once.
+
+**The node imports a block other than the one that the pre-confirmed block builds on.** When the
+pre-confirmed block above the imported block names another parent, the node drops the pre-confirmed
+block. This happens when the builder starts a block on its own block, and another builder's block
+wins that slot. The node has no pre-confirmed block until the builder sends the first flashblock of
+a block on the imported block.
+
+**The builder starts the block again.** When the first flashblock of a new payload arrives for a
+pre-confirmed block, the node drops the flashblocks it held for that block and for the blocks after
+it. It keeps the pre-confirmed blocks before it, and builds the block again from the new flashblock.
+The node ignores later flashblocks of the replaced build, and of each build on top of it that the
+node received. A pre-confirmed transaction that the new build does not hold then has no receipt,
+and the `pending` nonce of its sender can fall back. The subscriptions stream the block again from
+its first flashblock, so transactions and logs can arrive a second time, with new indexes. When the
+builder starts a block before the latest pre-confirmed block again, the next message carries that
+lower block number.
 
 **`pending` moves to a new block during a call.** A call at `pending` reads the block environment
 first and the state after. When `pending` moves to a new block between the two reads, the call runs

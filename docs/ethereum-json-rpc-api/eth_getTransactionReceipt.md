@@ -79,8 +79,10 @@ test network between about 1 block in 30 and 1 in 800), the transaction is seale
 another position, with other log indexes and possibly another status, or it is not sealed at all
 when a transaction with the same nonce takes its place. Its receipt then changes, or becomes
 `null`. The receipt also becomes `null` when the builder starts the block again without the
-transaction, and for the rest of a block after the node rejects one of its flashblocks. That `null`
-does not mean that the transaction is dropped: it can still land in the sealed block.
+transaction, when the node drops the pre-confirmed block (see
+[At a block boundary](../rpc-overview.md#at-a-block-boundary)), and for the rest of a block after
+the node rejects one of its flashblocks. That `null` does not mean that the transaction is dropped:
+it can still land in the sealed block.
 
 Several clients treat any receipt as final: web3.py's `wait_for_transaction_receipt`, alloy's
 `get_receipt`, viem's `waitForTransactionReceipt`, and ethers' `tx.wait()` when its first fetch

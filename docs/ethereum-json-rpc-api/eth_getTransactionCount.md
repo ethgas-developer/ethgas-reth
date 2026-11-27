@@ -57,5 +57,6 @@ flashblock, or earlier when the network brings it into this node's mempool; trac
 you send through several nodes. `eth_fillTransaction` fills a missing nonce with this value.
 
 The count can fall. When a pre-confirmed transaction leaves the pre-confirmed block (another
-builder's block wins, the builder starts the block again, or the node rejects a flashblock) and this
-node's mempool does not hold it, `pending` no longer counts it.
+builder's block wins, the builder starts the block again or builds on a block that this node does
+not have, or the node rejects a flashblock) and this node's mempool does not hold it, `pending` no
+longer counts it.

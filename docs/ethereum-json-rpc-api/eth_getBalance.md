@@ -49,5 +49,6 @@ Returns the ETH balance of an account.
 2. **Otherwise**, you get the balance from the node's own execution of the pre-confirmed
    transactions on top of the latest block.
 
-Both are live. One difference: the node's own execution does not apply the pre-confirmed block's
-withdrawals, so in case 2 a withdrawal credit appears only once the node imports the sealed block.
+Both are live. One difference: the node's own execution applies a block's withdrawals at the end of
+the block. So in case 2 a withdrawal credit appears when the next pre-confirmed block starts on that
+block, when the builder streams the seal of the block, or once the node imports the sealed block.

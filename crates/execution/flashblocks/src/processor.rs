@@ -719,9 +719,13 @@ where
                 slot_number: header.slot_number,
             };
 
-            let evm_env = evm_config
+            let mut evm_env = evm_config
                 .next_evm_env(&last_block_header, &block_env_attributes)
                 .map_err(|e| crate::error::ExecutionError::EvmEnv(e.to_string()))?;
+            // The producer's base fee: its own execution used it, and the pending header shows it.
+            // A base fee computed from a pending parent lacks the gas of the transactions that the
+            // builder adds when it seals that parent.
+            evm_env.block.basefee = base.base_fee_per_gas;
             let mut evm =
                 evm_config.evm_with_env(StateProviderDatabase::new(&state_provider), evm_env);
             evm.overlay_db_mut().commit_source(&BundleSource(&bundle));
@@ -996,12 +1000,13 @@ mod tests {
         )
     }
 
-    /// `SLOTNUM PUSH0 SSTORE STOP`. As creation code it leaves a code-less account whose storage
-    /// slot 0 holds the slot number the transaction ran in.
-    const STORE_SLOT_NUMBER: Bytes = bytes!("0x4b5f5500");
+    /// `SLOTNUM PUSH0 SSTORE BASEFEE PUSH1 1 SSTORE STOP`. As creation code it leaves a code-less
+    /// account whose storage holds the slot number (slot 0) and the base fee (slot 1) that the
+    /// transaction ran at.
+    const STORE_SLOT_NUMBER_AND_BASE_FEE: Bytes = bytes!("0x4b5f554860015500");
 
     #[test]
-    fn flashblock_transactions_run_in_the_slot_the_producer_sent() {
+    fn flashblock_transactions_run_in_the_slot_and_at_the_base_fee_the_producer_sent() {
         let spec = Arc::new(ChainSpecBuilder::mainnet().amsterdam_activated().build());
         let parent =
             Header { gas_limit: 30_000_000, base_fee_per_gas: Some(1), ..Default::default() };
@@ -1015,7 +1020,7 @@ mod tests {
                 gas_limit: 1_000_000,
                 max_fee_per_gas: 10,
                 to: TxKind::Create,
-                input: STORE_SLOT_NUMBER,
+                input: STORE_SLOT_NUMBER_AND_BASE_FEE,
                 ..Default::default()
             }),
         );
@@ -1038,7 +1043,8 @@ mod tests {
                 block_number: 1,
                 gas_limit: 30_000_000,
                 timestamp: 12,
-                base_fee_per_gas: U256::from(1),
+                // Not the base fee that the parent gives.
+                base_fee_per_gas: U256::from(7),
                 slot_number: Some(4242),
                 ..Default::default()
             }),
@@ -1055,11 +1061,14 @@ mod tests {
             .unwrap()
             .expect("a snapshot");
 
-        let stored = pending
-            .bundle_state()
-            .account(&sender.create(0))
-            .and_then(|account| account.storage_slot(U256::ZERO));
-        assert_eq!(stored, Some(U256::from(4242)));
+        let stored = |slot: u64| {
+            pending
+                .bundle_state()
+                .account(&sender.create(0))
+                .and_then(|account| account.storage_slot(U256::from(slot)))
+        };
+        assert_eq!(stored(0), Some(U256::from(4242)));
+        assert_eq!(stored(1), Some(U256::from(7)));
     }
 
     #[test]

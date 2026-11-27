@@ -47,6 +47,11 @@ pub struct Metadata {
     /// Absent when the builder's price state is disabled or stale
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inclusion_fee: Option<InclusionFee>,
+    /// Marks the seal flashblock: the block's last flashblock, after the builder sealed the block.
+    /// It carries the transactions that the seal adds, and the diff of the sealed block. Absent,
+    /// and so `false`, from a producer that sends no seal flashblock.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed: bool,
 }
 
 /// The builder's inclusion fee for the next flashblock.

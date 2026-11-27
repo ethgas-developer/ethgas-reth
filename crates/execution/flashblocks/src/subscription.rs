@@ -48,7 +48,7 @@ const DIFF_KEYS: &[&str] = &[
     "requests",
 ];
 const METADATA_KEYS: &[&str] =
-    &["block_number", "new_account_balances", "receipts", "inclusion_fee"];
+    &["block_number", "new_account_balances", "receipts", "inclusion_fee", "sealed"];
 
 /// How many distinct unknown keys the subscriber warns about; the counter counts every one.
 const MAX_WARNED_UNKNOWN_KEYS: usize = 64;
@@ -522,6 +522,7 @@ mod tests {
             },
             metadata: serde_json::to_value(Metadata {
                 inclusion_fee: Some(InclusionFee { priority_fee: U256::from(1) }),
+                sealed: true,
                 ..Default::default()
             })
             .expect("metadata serializes"),
@@ -530,6 +531,13 @@ mod tests {
 
         let shape = WireShape::of(&serde_json::to_value(&payload).expect("a payload serializes"));
         assert_eq!(shape, WireShape::default());
+
+        // The seal flashblock, with the key as the producer writes it.
+        let mut seal = pre_amsterdam_flashblock();
+        seal["metadata"]["sealed"] = serde_json::json!(true);
+        let (parsed, shape) = parse_flashblock_json(&seal.to_string()).expect("accepted");
+        assert!(parsed.metadata.sealed);
+        assert!(shape.unknown_keys.is_empty());
     }
 
     #[test]

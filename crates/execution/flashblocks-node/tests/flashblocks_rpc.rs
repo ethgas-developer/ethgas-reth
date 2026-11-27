@@ -180,6 +180,7 @@ impl TestSetup {
                 },
                 new_account_balances: HashMap::default(),
                 inclusion_fee: None,
+                sealed: false,
             },
         }
     }
@@ -244,6 +245,7 @@ impl TestSetup {
                     balances
                 },
                 inclusion_fee: None,
+                sealed: false,
             },
         }
     }
@@ -295,6 +297,7 @@ impl TestSetup {
                 receipts,
                 new_account_balances: HashMap::default(),
                 inclusion_fee: None,
+                sealed: false,
             },
         }
     }
@@ -934,6 +937,7 @@ fn logs_payload(logs: Vec<PrimitiveLog>) -> FlashBlock {
             receipts,
             new_account_balances: HashMap::default(),
             inclusion_fee: None,
+            sealed: false,
         },
     }
 }
@@ -1364,6 +1368,7 @@ fn delta_payload_with_logs(
             receipts,
             new_account_balances: HashMap::default(),
             inclusion_fee: None,
+            sealed: false,
         },
     }
 }

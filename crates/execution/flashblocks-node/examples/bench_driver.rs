@@ -256,6 +256,7 @@ impl Producer {
                         receipts,
                         new_account_balances: HashMap::default(),
                         inclusion_fee: None,
+                        sealed: false,
                     },
                 }
             })

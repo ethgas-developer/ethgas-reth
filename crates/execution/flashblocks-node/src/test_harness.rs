@@ -620,6 +620,7 @@ impl<'a> FlashblockBuilder<'a> {
                 receipts: self.receipts.clone(),
                 new_account_balances: HashMap::default(),
                 inclusion_fee: self.inclusion_fee.clone(),
+                sealed: false,
             },
         }
     }

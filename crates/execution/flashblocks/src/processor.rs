@@ -528,6 +528,31 @@ where
             }
         };
 
+        let latest_block_number = pending_blocks.latest_block_number();
+        if flashblock.metadata.sealed && flashblock.metadata.block_number < latest_block_number {
+            // The next block already executes without this block's seal transactions.
+            self.metrics.unexpected_block_order.increment(1);
+            warn!(
+                message = "ignoring a seal flashblock that came after the next block started",
+                block_number = flashblock.metadata.block_number,
+                latest_pending_block = latest_block_number,
+            );
+            return Ok(prev_pending_blocks);
+        }
+        if flashblock.metadata.block_number == latest_block_number &&
+            flashblock.payload_id == pending_blocks.payload_id() &&
+            pending_blocks.is_sealed(latest_block_number)
+        {
+            // The seal flashblock is the last flashblock of its stream.
+            self.metrics.unexpected_block_order.increment(1);
+            warn!(
+                message = "ignoring a flashblock that came after the seal flashblock of its stream",
+                block_number = flashblock.metadata.block_number,
+                flashblock_index = flashblock.index,
+            );
+            return Ok(prev_pending_blocks);
+        }
+
         let validation_result = FlashblockSequenceValidator::validate(
             pending_blocks.latest_block_number(),
             pending_blocks.latest_flashblock_index(),
@@ -924,12 +949,14 @@ where
                 pending_blocks_builder.with_account_balance(address, balance);
             }
 
-            // A block below the latest one is finished: the next block executes on it, so its
-            // end-of-block changes (the withdrawals and the post-block system calls) enter the
-            // bundle. They enter once: a previous snapshot that finished the block holds them.
+            // A block is finished when the next block executes on it, or when its seal flashblock
+            // arrives. Its end-of-block changes (the withdrawals and the post-block system calls)
+            // then enter the bundle, once: a previous snapshot that finished the block holds them.
+            let finished = block_number < latest_block_number ||
+                flashblocks.iter().any(|flashblock| flashblock.metadata.sealed);
             let finished_before =
                 prev_pending_blocks.as_ref().is_some_and(|prev| prev.is_finished(block_number));
-            let state = if block_number < latest_block_number && !finished_before {
+            let state = if finished && !finished_before {
                 executor.finish().map_err(|e| ExecutionError::EvmEnv(e.to_string()))?.state
             } else {
                 executor.into_state()

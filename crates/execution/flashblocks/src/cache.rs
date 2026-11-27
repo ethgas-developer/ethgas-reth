@@ -165,6 +165,7 @@ mod tests {
                 new_account_balances: Default::default(),
                 receipts: Default::default(),
                 inclusion_fee: None,
+                sealed: false,
             },
         }
     }

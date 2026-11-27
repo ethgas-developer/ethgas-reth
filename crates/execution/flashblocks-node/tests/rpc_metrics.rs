@@ -81,7 +81,13 @@ fn base_payload(inclusion_fee: Option<InclusionFee>) -> FlashBlock {
             transactions: vec![TRANSFER_ETH_TX],
             ..Default::default()
         },
-        metadata: Metadata { block_number: 1, receipts, new_account_balances, inclusion_fee },
+        metadata: Metadata {
+            block_number: 1,
+            receipts,
+            new_account_balances,
+            inclusion_fee,
+            sealed: false,
+        },
     }
 }
 

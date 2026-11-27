@@ -134,6 +134,7 @@ fn create_base_flashblock(setup: &TestSetup) -> FlashBlock {
             receipts,
             new_account_balances: HashMap::default(),
             inclusion_fee: None,
+            sealed: false,
         },
     }
 }
@@ -168,6 +169,7 @@ fn delta_flashblock(index: u64, txs: Vec<(Bytes, TxHash, u64)>) -> FlashBlock {
             receipts,
             new_account_balances: HashMap::default(),
             inclusion_fee: None,
+            sealed: false,
         },
     }
 }

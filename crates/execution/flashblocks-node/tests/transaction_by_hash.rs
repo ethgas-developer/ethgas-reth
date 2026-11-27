@@ -46,6 +46,7 @@ fn base_payload(tx: Bytes) -> FlashBlock {
             receipts,
             new_account_balances: HashMap::default(),
             inclusion_fee: None,
+            sealed: false,
         },
     }
 }

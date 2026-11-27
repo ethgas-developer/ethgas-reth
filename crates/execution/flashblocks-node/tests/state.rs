@@ -421,6 +421,7 @@ mod tests {
         canonical_block_number: Option<BlockNumber>,
         index: u64,
         payload_id: PayloadId,
+        sealed: bool,
     }
 
     impl FlashblockBuilder {
@@ -436,6 +437,7 @@ mod tests {
                 harness: harness.clone(),
                 index,
                 payload_id: PayloadId::default(),
+                sealed: false,
             }
         }
 
@@ -447,6 +449,12 @@ mod tests {
         /// The block's withdrawals. The producer sends all of them in every flashblock.
         fn with_withdrawals(&mut self, withdrawals: Vec<Withdrawal>) -> &mut Self {
             self.withdrawals = withdrawals;
+            self
+        }
+
+        /// Makes this the seal flashblock of its block.
+        const fn sealed(&mut self) -> &mut Self {
+            self.sealed = true;
             self
         }
 
@@ -537,6 +545,7 @@ mod tests {
                     receipts,
                     new_account_balances: HashMap::default(),
                     inclusion_fee: None,
+                    sealed: self.sealed,
                 },
             }
         }
@@ -657,6 +666,47 @@ mod tests {
             test.pending_account_at(withdrawn),
             None,
             "a block's withdrawals come after its last transaction"
+        );
+
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 2)
+                .with_withdrawals(vec![withdrawal])
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Charlie,
+                    User::Alice,
+                    1_000,
+                )])
+                .sealed()
+                .build(),
+        )
+        .await;
+        assert_eq!(
+            test.pending_account_at(withdrawn).map(|account| account.balance),
+            Some(withdrawal.amount_wei()),
+            "the seal flashblock finishes its block"
+        );
+
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 3)
+                .with_withdrawals(vec![withdrawal])
+                .with_transactions(vec![test.build_transaction_to_send_eth_with_nonce(
+                    User::Charlie,
+                    User::Alice,
+                    1_000,
+                    1,
+                )])
+                .build(),
+        )
+        .await;
+        assert_eq!(
+            test.flashblocks
+                .get_pending_blocks()
+                .get_block(true)
+                .expect("block")
+                .transactions
+                .len(),
+            3,
+            "a flashblock after the seal flashblock of its stream changes nothing"
         );
 
         test.send_flashblock(
@@ -943,6 +993,17 @@ mod tests {
 
         assert_eq!(current_block.header().number, 2);
         assert_eq!(current_block.transactions.len(), 1);
+
+        // Block 2 runs without the seal transactions of block 1, so a seal that comes now
+        // cannot join block 1.
+        test.send_flashblock(FlashblockBuilder::new(&test, 1).sealed().build()).await;
+
+        let current_block = test
+            .flashblocks
+            .get_pending_blocks()
+            .get_block(true)
+            .expect("a late seal flashblock changes nothing");
+        assert_eq!(current_block.header().number, 2);
     }
 
     #[tokio::test]

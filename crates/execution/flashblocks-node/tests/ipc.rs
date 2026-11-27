@@ -40,6 +40,7 @@ fn empty_base_payload() -> FlashBlock {
             receipts: HashMap::default(),
             new_account_balances: HashMap::default(),
             inclusion_fee: None,
+            sealed: false,
         },
     }
 }

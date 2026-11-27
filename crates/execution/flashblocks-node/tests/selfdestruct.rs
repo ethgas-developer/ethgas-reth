@@ -58,6 +58,7 @@ fn base_payload(number: u64, parent_hash: B256, transactions: Vec<Bytes>) -> Fla
             receipts,
             new_account_balances: HashMap::default(),
             inclusion_fee: None,
+            sealed: false,
         },
     }
 }

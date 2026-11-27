@@ -202,18 +202,21 @@ impl FlashblocksReceiver for FlashblocksState {
             return;
         }
 
-        let received = flashblock.metadata.inclusion_fee.clone().map(|inclusion_fee| {
-            Arc::new(ReceivedInclusionFee {
-                inclusion_fee,
-                block_number,
-                flashblock_index,
-                received_at: Instant::now(),
-            })
-        });
-        if received.is_some() {
-            self.metrics.inclusion_fee_received.increment(1);
+        // The seal flashblock ends the block and offers no fee, so the stream's fee stays held.
+        if !flashblock.metadata.sealed {
+            let received = flashblock.metadata.inclusion_fee.clone().map(|inclusion_fee| {
+                Arc::new(ReceivedInclusionFee {
+                    inclusion_fee,
+                    block_number,
+                    flashblock_index,
+                    received_at: Instant::now(),
+                })
+            });
+            if received.is_some() {
+                self.metrics.inclusion_fee_received.increment(1);
+            }
+            self.inclusion_fee.store(received);
         }
-        self.inclusion_fee.store(received);
 
         match self.queue.send(StateUpdate::Flashblock(flashblock)) {
             Ok(_) => {
@@ -319,6 +322,12 @@ mod tests {
 
         state.on_flashblock_received(flashblock_with_fee(11, 0, 5));
         state.on_flashblock_received(flashblock_with_fee(11, 1, 7));
+        // The seal flashblock of the block offers no fee of its own.
+        state.on_flashblock_received(FlashBlock {
+            index: 2,
+            metadata: Metadata { block_number: 11, sealed: true, ..Default::default() },
+            ..Default::default()
+        });
 
         let held = state.latest_inclusion_fee().unwrap();
         assert_eq!(held.inclusion_fee.priority_fee, U256::from(7));

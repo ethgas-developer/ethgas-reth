@@ -130,6 +130,7 @@ impl Erc20TestSetup {
                 receipts: HashMap::default(),
                 new_account_balances: HashMap::default(),
                 inclusion_fee: None,
+                sealed: false,
             },
         }
     }
@@ -163,6 +164,7 @@ impl Erc20TestSetup {
                 receipts,
                 new_account_balances: HashMap::default(),
                 inclusion_fee: None,
+                sealed: false,
             },
         }
     }
@@ -196,6 +198,7 @@ impl Erc20TestSetup {
                 ),
                 new_account_balances: HashMap::default(),
                 inclusion_fee: None,
+                sealed: false,
             },
         }
     }

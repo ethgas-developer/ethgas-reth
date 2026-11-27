@@ -191,10 +191,11 @@ pub enum CanonicalMismatch {
 
 /// Compares the header pending assembled for a block with the canonical header of that block.
 ///
-/// The block hash, the state root and the gas used cannot match: the builder seals the block with
-/// a payout transaction that no flashblock carries. The fields below come from the flashblocks
-/// alone, and the payout makes canonical's transactions a superset of pending's by suffix only.
-/// Pending carries no block access list hash, so that field is not compared.
+/// The block hash, the state root and the gas used are not compared. They can match only after
+/// the block's seal flashblock, which carries the transactions that the builder adds when it
+/// seals the block; without it, canonical's transactions extend pending's by that suffix only.
+/// The fields below come from the flashblocks alone. Pending carries no block access list hash,
+/// so that field is not compared either.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CanonicalBlockOracle;
 

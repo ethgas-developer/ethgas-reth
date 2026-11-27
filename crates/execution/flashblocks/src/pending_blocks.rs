@@ -269,10 +269,18 @@ impl PendingBlocks {
     }
 
     /// Whether the bundle holds the end-of-block changes of this pending block: its withdrawals
-    /// and the post-block system calls. A block is finished once the next block executes on it.
+    /// and the post-block system calls. A block is finished once the next block executes on it,
+    /// or once its seal flashblock arrives.
     #[inline]
     pub fn is_finished(&self, block_number: BlockNumber) -> bool {
-        block_number < self.latest_block_number()
+        block_number < self.latest_block_number() || self.is_sealed(block_number)
+    }
+
+    /// Whether the seal flashblock of this pending block arrived.
+    pub fn is_sealed(&self, block_number: BlockNumber) -> bool {
+        self.flashblocks.iter().any(|flashblock| {
+            flashblock.metadata.block_number == block_number && flashblock.metadata.sealed
+        })
     }
 
     /// Returns the payload ID for the current build attempt.
@@ -620,6 +628,7 @@ mod tests {
                 new_account_balances: Default::default(),
                 receipts: Default::default(),
                 inclusion_fee: None,
+                sealed: false,
             },
         }
     }

@@ -32,8 +32,8 @@ use reth_chainspec::{ChainSpec, EthChainSpec};
 use reth_ethereum_primitives::{Block, Receipt, TransactionSigned};
 use reth_primitives_traits::{Account as RethAccount, Block as BlockT, RecoveredBlock};
 use reth_provider::{
-    AccountReader, BlockNumReader, BlockReader, CanonStateSubscriptions, ChainSpecProvider,
-    StateProviderFactory,
+    AccountReader, BlockHashReader, BlockNumReader, BlockReader, CanonStateSubscriptions,
+    ChainSpecProvider, StateProviderFactory,
 };
 use reth_transaction_pool::test_utils::TransactionBuilder;
 use tokio::{
@@ -59,6 +59,15 @@ use ethgas_reth_flashblocks::{
 // The amount of time to wait (in milliseconds) after sending a new flashblock or canonical block
 // so it can be processed by the state processor
 const SLEEP_TIME: u64 = 10;
+
+/// The parent that a base flashblock declares when the node does not have its parent block, such
+/// as a pending block.
+pub const UNKNOWN_PARENT: B256 = B256::repeat_byte(0xee);
+
+/// The hash of the test genesis block: the parent that block 1 declares.
+pub fn genesis_hash() -> B256 {
+    ChainSpec::from(build_test_genesis()).genesis_hash()
+}
 
 /// Components that allow tests to interact with the Flashblocks worker tasks.
 #[derive(Clone)]
@@ -588,7 +597,12 @@ impl<'a> FlashblockBuilder<'a> {
 
         let base = (self.index == 0).then(|| ExecutionPayloadBaseV1 {
             parent_beacon_block_root: current_block.parent_beacon_block_root.unwrap_or_default(),
-            parent_hash: current_block.hash(),
+            parent_hash: self
+                .harness
+                .provider
+                .block_hash(canonical_block_num - 1)
+                .expect("able to read a block hash")
+                .unwrap_or(UNKNOWN_PARENT),
             fee_recipient: Address::random(),
             prev_randao: B256::random(),
             block_number: canonical_block_num,

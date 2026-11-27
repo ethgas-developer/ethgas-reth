@@ -16,6 +16,7 @@ mod tests {
     use alloy_provider::network::BlockResponse;
     use alloy_rpc_types_engine::PayloadId;
     use alloy_sol_types::SolCall;
+    use ethgas_flashblocks_node::test_harness::UNKNOWN_PARENT;
     use ethgas_node_runner::test_utils::{PendingProbe, slot_number_at};
     use ethgas_reth_flashblocks::{
         FlashblocksAPI, FlashblocksReceiver, FlashblocksState, PendingBlocksAPI,
@@ -30,7 +31,7 @@ mod tests {
     use reth_evm::database::StateProviderDatabase;
     use reth_network_p2p::sync::NoopSyncStateUpdater;
     use reth_node_api::NodeTypesWithDBAdapter;
-    use reth_provider::{AccountReader, BlockNumReader, BlockReader};
+    use reth_provider::{AccountReader, BlockHashReader, BlockNumReader, BlockReader};
     use reth_transaction_pool::test_utils::TransactionBuilder;
     use reth_trie_common::{
         HashedPostState, KeccakKeyHasher, SortedTrieData, updates::TrieUpdates,
@@ -247,31 +248,24 @@ mod tests {
             sleep(Duration::from_millis(SLEEP_TIME)).await;
         }
 
-        #[allow(clippy::needless_pass_by_ref_mut)]
-        async fn new_canonical_block_without_processing(
-            &mut self,
-            mut user_transactions: Vec<TransactionSigned>,
+        /// A child of `parent`. A test knows its hash before the node has the block.
+        fn build_canonical_block(
+            &self,
+            parent: &RecoveredBlock<EthBlock>,
+            transactions: Vec<TransactionSigned>,
         ) -> RecoveredBlock<EthBlock> {
-            let current_tip = self.current_canonical_block();
-            let timestamp = current_tip.header().timestamp() + 2;
+            let timestamp = parent.header().timestamp() + 2;
             let chain_spec = self.provider.chain_spec();
             let amsterdam = chain_spec.is_amsterdam_active_at_timestamp(timestamp);
 
-            let mut transactions: Vec<TransactionSigned> = vec![];
-            transactions.append(&mut user_transactions);
-
-            let block: RecoveredBlock<
-                alloy_consensus::Block<
-                    alloy_consensus::EthereumTxEnvelope<alloy_consensus::TxEip4844>,
-                >,
-            > = EthBlock::new_sealed(
+            EthBlock::new_sealed(
                 SealedHeader::new_unhashed(Header {
-                    parent_beacon_block_root: Some(current_tip.hash()),
-                    parent_hash: current_tip.hash(),
-                    number: current_tip.number() + 1,
+                    parent_beacon_block_root: Some(parent.hash()),
+                    parent_hash: parent.hash(),
+                    number: parent.number() + 1,
                     timestamp,
-                    gas_limit: current_tip.header().gas_limit(),
-                    excess_blob_gas: current_tip.header().excess_blob_gas,
+                    gas_limit: parent.header().gas_limit(),
+                    excess_blob_gas: parent.header().excess_blob_gas,
                     requests_hash: chain_spec
                         .is_prague_active_at_timestamp(timestamp)
                         .then_some(EMPTY_REQUESTS_HASH),
@@ -284,8 +278,12 @@ mod tests {
                 BlockBody { transactions, ommers: vec![], withdrawals: None },
             )
             .try_recover()
-            .expect("able to recover block");
+            .expect("able to recover block")
+        }
 
+        /// Executes `block` on the canonical tip, which must be its parent, and makes `block` the
+        /// canonical tip. The state processor is not notified.
+        fn commit_canonical_block(&self, block: &RecoveredBlock<EthBlock>) {
             let provider = self.factory.provider().unwrap();
 
             // Execute the block to produce a block execution output
@@ -293,7 +291,7 @@ mod tests {
                 .batch_executor(StateProviderDatabase::new(
                     LatestStateProviderRef::new(&provider).into_evm_state_provider(),
                 ))
-                .execute(&block)
+                .execute(block)
                 .unwrap();
 
             block_execution_output.state.reverts.sort();
@@ -342,6 +340,16 @@ mod tests {
             self.provider
                 .canonical_in_memory_state()
                 .set_canonical_head(block.clone_sealed_header());
+        }
+
+        #[allow(clippy::needless_pass_by_ref_mut)]
+        async fn new_canonical_block_without_processing(
+            &mut self,
+            user_transactions: Vec<TransactionSigned>,
+        ) -> RecoveredBlock<EthBlock> {
+            let block =
+                self.build_canonical_block(&self.current_canonical_block(), user_transactions);
+            self.commit_canonical_block(&block);
 
             // NOTE: this method intentionally does NOT notify the StateProcessor
             // (`on_canonical_block_received`). It only commits the block to the underlying chain so
@@ -350,10 +358,15 @@ mod tests {
             block
         }
 
+        /// Tells the state processor that `block` is canonical.
+        async fn notify_canonical_block(&self, block: &RecoveredBlock<EthBlock>) {
+            self.flashblocks.on_canonical_block_received(block);
+            sleep(Duration::from_millis(SLEEP_TIME)).await;
+        }
+
         async fn new_canonical_block(&mut self, user_transactions: Vec<TransactionSigned>) {
             let block = self.new_canonical_block_without_processing(user_transactions).await;
-            self.flashblocks.on_canonical_block_received(&block);
-            sleep(Duration::from_millis(SLEEP_TIME)).await;
+            self.notify_canonical_block(&block).await;
         }
 
         fn new() -> Self {
@@ -419,9 +432,11 @@ mod tests {
         withdrawals: Vec<Withdrawal>,
         harness: TestHarness,
         canonical_block_number: Option<BlockNumber>,
+        parent_hash: Option<B256>,
         index: u64,
         payload_id: PayloadId,
         sealed: bool,
+        block_hash: B256,
     }
 
     impl FlashblockBuilder {
@@ -431,6 +446,7 @@ mod tests {
         fn new(harness: &TestHarness, index: u64) -> Self {
             Self {
                 canonical_block_number: None,
+                parent_hash: None,
                 transactions: Vec::new(),
                 receipts: HashMap::default(),
                 withdrawals: Vec::new(),
@@ -438,6 +454,7 @@ mod tests {
                 index,
                 payload_id: PayloadId::default(),
                 sealed: false,
+                block_hash: B256::ZERO,
             }
         }
 
@@ -452,9 +469,10 @@ mod tests {
             self
         }
 
-        /// Makes this the seal flashblock of its block.
-        const fn sealed(&mut self) -> &mut Self {
+        /// Makes this the seal flashblock of its block, which the builder sealed as `block_hash`.
+        const fn sealed(&mut self, block_hash: B256) -> &mut Self {
             self.sealed = true;
+            self.block_hash = block_hash;
             self
         }
 
@@ -489,6 +507,13 @@ mod tests {
             self
         }
 
+        /// The parent that the base declares. Without it, the base declares the canonical block
+        /// below its block, or [`UNKNOWN_PARENT`] when the node does not have that block.
+        const fn with_parent_hash(&mut self, parent_hash: B256) -> &mut Self {
+            self.parent_hash = Some(parent_hash);
+            self
+        }
+
         fn build(&self) -> FlashBlock {
             let current_block = self.harness.current_canonical_block();
             let canonical_block_num =
@@ -513,7 +538,13 @@ mod tests {
             let timestamp = current_block.timestamp + 2;
             let base = (self.index == 0).then(|| ExecutionPayloadBaseV1 {
                 parent_beacon_block_root: current_block.hash(),
-                parent_hash: current_block.hash(),
+                parent_hash: self.parent_hash.unwrap_or_else(|| {
+                    self.harness
+                        .provider
+                        .block_hash(canonical_block_num - 1)
+                        .expect("able to read a block hash")
+                        .unwrap_or(UNKNOWN_PARENT)
+                }),
                 fee_recipient: Address::random(),
                 prev_randao: B256::random(),
                 block_number: canonical_block_num,
@@ -531,7 +562,7 @@ mod tests {
                 diff: ExecutionPayloadFlashblockDeltaV1 {
                     state_root: B256::default(),
                     receipts_root: B256::default(),
-                    block_hash: B256::default(),
+                    block_hash: self.block_hash,
                     gas_used: 0,
                     withdrawals: self.withdrawals.clone(),
                     logs_bloom: Default::default(),
@@ -668,6 +699,7 @@ mod tests {
             "a block's withdrawals come after its last transaction"
         );
 
+        let sealed_hash = B256::repeat_byte(0x01);
         test.send_flashblock(
             FlashblockBuilder::new(&test, 2)
                 .with_withdrawals(vec![withdrawal])
@@ -676,7 +708,7 @@ mod tests {
                     User::Alice,
                     1_000,
                 )])
-                .sealed()
+                .sealed(sealed_hash)
                 .build(),
         )
         .await;
@@ -709,9 +741,11 @@ mod tests {
             "a flashblock after the seal flashblock of its stream changes nothing"
         );
 
+        // The second block declares the sealed first block, which the node does not have yet.
         test.send_flashblock(
             FlashblockBuilder::new_base(&test)
                 .with_canonical_block_number(initial_block_number)
+                .with_parent_hash(sealed_hash)
                 .build(),
         )
         .await;
@@ -720,7 +754,7 @@ mod tests {
             test.flashblocks
                 .get_pending_blocks()
                 .get_block(true)
-                .expect("block is built")
+                .expect("the second block runs at once on the sealed first block")
                 .transactions
                 .len(),
             1
@@ -781,13 +815,10 @@ mod tests {
         );
     }
 
-    // Exercises canonical reconciliation: after a canonical block arrives, only the matching
-    // pending state is cleared and the remaining pending flashblock delta is restacked on the
-    // new canonical balance. Requires the harness to advance the `BlockchainProvider`'s
-    // in-memory canonical head (see `new_canonical_block_without_processing`), since the manual
-    // `provider_rw` commit alone does not under reth v2.
+    /// A canonical block 1 replaces our pending block 1. The pending block 2 declares our block 1,
+    /// so it can never land on the canonical one, and the node drops the whole pending state.
     #[tokio::test]
-    async fn test_only_current_pending_state_cleared_upon_canonical_block_reorg() {
+    async fn test_a_reorg_drops_the_pending_state_on_the_replaced_block() {
         reth_tracing::init_test_tracing();
         let mut test = TestHarness::new();
 
@@ -825,6 +856,7 @@ mod tests {
                                                                   * 100k wei received */
         );
 
+        // Block 2 declares our block 1, which the node does not have.
         test.send_flashblock(
             FlashblockBuilder::new_base(&test).with_canonical_block_number(1).build(),
         )
@@ -860,23 +892,9 @@ mod tests {
         )])
         .await;
 
-        let pending = test.flashblocks.get_pending_blocks().get_block(true);
-        assert!(pending.is_some());
-        let pending = pending.unwrap();
-        assert_eq!(pending.transactions.len(), 2);
-
-        assert_eq!(
-            test.pending_account(User::Alice).expect("the sender is touched").nonce,
-            2,
-            "the canonical transfer and the surviving flashblock transfer"
-        );
-        assert_eq!(
-            test.pending_account(User::Bob).expect("the receiver is touched").balance,
-            // After reconciliation Bob's pending balance is his *canonical* balance plus the
-            // surviving flashblock delta: genesis + 100 (received in the canonical block) +
-            // 100_000 (the still-pending flashblock transfer). Mirrors base's
-            // `expected_pending_balance`.
-            U256::from(1000000000000000000100100u128)
+        assert!(
+            test.flashblocks.get_pending_blocks().is_none(),
+            "block 2 declares our block 1, not the canonical block 1"
         );
     }
 
@@ -996,7 +1014,10 @@ mod tests {
 
         // Block 2 runs without the seal transactions of block 1, so a seal that comes now
         // cannot join block 1.
-        test.send_flashblock(FlashblockBuilder::new(&test, 1).sealed().build()).await;
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 1).sealed(B256::repeat_byte(0x01)).build(),
+        )
+        .await;
 
         let current_block = test
             .flashblocks
@@ -1114,16 +1135,96 @@ mod tests {
         )
         .await;
         assert!(test.flashblocks.get_pending_blocks().is_none());
+
+        // Block 2 runs on the pending block 1, and the builder starts block 2 again. The restart
+        // keeps block 1 below it, and nothing of the replaced stream of block 2.
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test).with_payload_id(PayloadId::new([3; 8])).build(),
+        )
+        .await;
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 1)
+                .with_payload_id(PayloadId::new([3; 8]))
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Alice,
+                    User::Bob,
+                    500,
+                )])
+                .build(),
+        )
+        .await;
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test)
+                .with_canonical_block_number(1)
+                .with_payload_id(PayloadId::new([4; 8]))
+                .build(),
+        )
+        .await;
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 1)
+                .with_canonical_block_number(1)
+                .with_payload_id(PayloadId::new([4; 8]))
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Charlie,
+                    User::Bob,
+                    600,
+                )])
+                .build(),
+        )
+        .await;
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test)
+                .with_canonical_block_number(1)
+                .with_payload_id(PayloadId::new([5; 8]))
+                .build(),
+        )
+        .await;
+
+        let pending = test.flashblocks.get_pending_blocks().get_block(true).expect("block");
+        assert_eq!(pending.header.number, 2);
+        assert_eq!(pending.transactions.len(), 1, "only the new stream's base transaction");
+        assert_eq!(
+            test.pending_account(User::Alice).expect("block 1 stays below the restart").nonce,
+            1
+        );
+        assert!(test.pending_account(User::Charlie).is_none(), "the replaced stream is gone");
+
+        // The builder starts block 1 again. A late flashblock of block 2, which the builder built
+        // on the old block 1, changes nothing.
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test).with_payload_id(PayloadId::new([6; 8])).build(),
+        )
+        .await;
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 1)
+                .with_canonical_block_number(1)
+                .with_payload_id(PayloadId::new([5; 8]))
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Charlie,
+                    User::Bob,
+                    700,
+                )])
+                .build(),
+        )
+        .await;
+        let pending =
+            test.flashblocks.get_pending_blocks().get_block(true).expect("the new block 1 stays");
+        assert_eq!(pending.header.number, 1);
     }
 
     #[tokio::test]
     async fn test_a_restarted_cached_payload_replays_alone() {
         reth_tracing::init_test_tracing();
-        let mut test = TestHarness::new();
+        let test = TestHarness::new();
 
-        // Block 2 has no canonical parent yet, so its flashblocks wait in the cache.
+        // Block 2 declares a block 1 that the node does not have yet, so its flashblocks wait in
+        // the cache.
+        let block_1 = test.build_canonical_block(&test.current_canonical_block(), vec![]);
         test.send_flashblock(
-            FlashblockBuilder::new_base(&test).with_canonical_block_number(1).build(),
+            FlashblockBuilder::new_base(&test)
+                .with_canonical_block_number(1)
+                .with_parent_hash(block_1.hash())
+                .build(),
         )
         .await;
         test.send_flashblock(
@@ -1141,13 +1242,15 @@ mod tests {
         test.send_flashblock(
             FlashblockBuilder::new_base(&test)
                 .with_canonical_block_number(1)
+                .with_parent_hash(block_1.hash())
                 .with_payload_id(PayloadId::new([3; 8]))
                 .build(),
         )
         .await;
         assert!(test.flashblocks.get_pending_blocks().is_none());
 
-        test.new_canonical_block(vec![]).await;
+        test.commit_canonical_block(&block_1);
+        test.notify_canonical_block(&block_1).await;
 
         let pending = test
             .flashblocks
@@ -1171,6 +1274,72 @@ mod tests {
         .await;
         let pending = test.flashblocks.get_pending_blocks().get_block(true).expect("block");
         assert_eq!(pending.transactions.len(), 1);
+    }
+
+    /// A new stream runs on the parent that it declares. The node takes a parent that it imported
+    /// over its pending copy of that block. It holds a stream on a parent that it does not have,
+    /// drops the pending state at once, and runs the stream when the parent arrives, also when
+    /// the canonical notification of the parent is lost.
+    #[tokio::test]
+    async fn test_a_new_stream_on_an_unknown_parent_waits_for_it() {
+        reth_tracing::init_test_tracing();
+        let test = TestHarness::new();
+
+        // Our block 1 is pending when the node imports a block 1, whose notification is still
+        // queued. Block 2 declares the imported block.
+        test.send_flashblock(FlashblockBuilder::new_base(&test).build()).await;
+        let block_1 = test.build_canonical_block(&test.current_canonical_block(), vec![]);
+        test.commit_canonical_block(&block_1);
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test).with_parent_hash(block_1.hash()).build(),
+        )
+        .await;
+        assert_eq!(
+            test.flashblocks.get_pending_blocks().get_canonical_block_number(),
+            BlockNumberOrTag::Number(1),
+            "block 2 runs on the imported block 1, not on the pending copy"
+        );
+
+        // Block 2 is sealed. Block 3 declares another block 2, which the node does not have.
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 1).sealed(B256::repeat_byte(0x02)).build(),
+        )
+        .await;
+        let other_block_2 = test.build_canonical_block(&block_1, vec![]);
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test)
+                .with_canonical_block_number(2)
+                .with_parent_hash(other_block_2.hash())
+                .build(),
+        )
+        .await;
+        assert!(
+            test.flashblocks.get_pending_blocks().is_none(),
+            "a stream on a parent that the node does not have drops the pending state at once"
+        );
+
+        // The node imports that block 2, and its notification is lost. The next flashblock of
+        // block 3 runs the held stream.
+        test.commit_canonical_block(&other_block_2);
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 1)
+                .with_canonical_block_number(2)
+                .with_transactions(vec![test.build_transaction_to_send_eth(
+                    User::Alice,
+                    User::Bob,
+                    100,
+                )])
+                .build(),
+        )
+        .await;
+        let pending =
+            test.flashblocks.get_pending_blocks().get_block(true).expect("the held stream runs");
+        assert_eq!(pending.header.number, 3);
+        assert_eq!(pending.transactions.len(), 2);
+        assert_eq!(
+            test.flashblocks.get_pending_blocks().get_canonical_block_number(),
+            BlockNumberOrTag::Number(2)
+        );
     }
 
     #[tokio::test]
@@ -1291,13 +1460,16 @@ mod tests {
     #[tokio::test]
     async fn test_flashblock_cached_and_applied_after_canonical_block() {
         reth_tracing::init_test_tracing();
-        let mut test = TestHarness::new();
+        let test = TestHarness::new();
 
-        // Send a flashblock targeting block 2 (canonical_block_number=1) before
-        // canonical block 1 exists. This triggers MissingCanonicalHeader and should
-        // be cached by the processor.
+        // Send a flashblock targeting block 2 before canonical block 1 exists. It declares block
+        // 1, so the processor holds it in the cache.
+        let block_1 = test.build_canonical_block(&test.current_canonical_block(), vec![]);
         test.send_flashblock(
-            FlashblockBuilder::new_base(&test).with_canonical_block_number(1).build(),
+            FlashblockBuilder::new_base(&test)
+                .with_canonical_block_number(1)
+                .with_parent_hash(block_1.hash())
+                .build(),
         )
         .await;
 
@@ -1307,7 +1479,8 @@ mod tests {
         );
 
         // Build canonical block 1 so the processor can replay the cached flashblock.
-        test.new_canonical_block(vec![]).await;
+        test.commit_canonical_block(&block_1);
+        test.notify_canonical_block(&block_1).await;
         let block_one = test.current_canonical_block();
         assert_eq!(block_one.number, 1);
 
@@ -1322,13 +1495,17 @@ mod tests {
     #[tokio::test]
     async fn test_cached_flashblock_with_transactions_applied_after_canonical() {
         reth_tracing::init_test_tracing();
-        let mut test = TestHarness::new();
+        let test = TestHarness::new();
 
         let transfer_amount = 100_000u128;
 
         // Cache a base flashblock for block 2 (needs canonical block 1).
+        let block_1 = test.build_canonical_block(&test.current_canonical_block(), vec![]);
         test.send_flashblock(
-            FlashblockBuilder::new_base(&test).with_canonical_block_number(1).build(),
+            FlashblockBuilder::new_base(&test)
+                .with_canonical_block_number(1)
+                .with_parent_hash(block_1.hash())
+                .build(),
         )
         .await;
         assert!(test.flashblocks.get_pending_blocks().is_none());
@@ -1348,7 +1525,8 @@ mod tests {
         assert!(test.flashblocks.get_pending_blocks().is_none());
 
         // Provide canonical block 1 to unlock the cache.
-        test.new_canonical_block(vec![]).await;
+        test.commit_canonical_block(&block_1);
+        test.notify_canonical_block(&block_1).await;
 
         let pending = test
             .flashblocks
@@ -1468,31 +1646,34 @@ mod tests {
     #[tokio::test]
     async fn test_stale_notification_rebases_onto_the_real_tip() {
         reth_tracing::init_test_tracing();
-        let mut test = TestHarness::new();
+        let test = TestHarness::new();
 
-        let genesis = test.current_canonical_block().number;
-        for parent in genesis..genesis + 3 {
-            test.send_flashblock(
-                FlashblockBuilder::new_base(&test).with_canonical_block_number(parent).build(),
-            )
-            .await;
-        }
         // Block genesis+1 lands canonically carrying a transaction pending never tracked, which
-        // is what forces a rebuild. The node then moves on without the processor hearing about it.
+        // is what forces a rebuild. Block genesis+2 lands on it, and pending block genesis+3
+        // declares it.
+        let genesis = test.current_canonical_block();
         let txn = test.build_transaction_to_send_eth(User::Alice, User::Bob, 100);
-        let stale_notification = test.new_canonical_block_without_processing(vec![txn]).await;
-        advance_tip_without_processing(&mut test, 1).await;
-        let tip = test.current_canonical_block().number;
-        assert_eq!(stale_notification.number, tip - 1);
+        let stale_notification = test.build_canonical_block(&genesis, vec![txn]);
+        let tip = test.build_canonical_block(&stale_notification, vec![]);
+        for parent in genesis.number..genesis.number + 3 {
+            let mut base = FlashblockBuilder::new_base(&test);
+            base.with_canonical_block_number(parent);
+            if parent == tip.number {
+                base.with_parent_hash(tip.hash());
+            }
+            test.send_flashblock(base.build()).await;
+        }
+        // The node then moves on without the processor hearing about it.
+        test.commit_canonical_block(&stale_notification);
+        test.commit_canonical_block(&tip);
 
         // The rebuild must drop every flashblock the node has already canonicalized, not just
         // those up to the notified block, or pending re-executes an already canonical range.
-        test.flashblocks.on_canonical_block_received(&stale_notification);
-        sleep(Duration::from_millis(SLEEP_TIME)).await;
+        test.notify_canonical_block(&stale_notification).await;
 
         assert_eq!(
             test.flashblocks.get_pending_blocks().get_canonical_block_number(),
-            BlockNumberOrTag::Number(tip),
+            BlockNumberOrTag::Number(tip.number),
             "pending must rebase onto the real tip, not onto the notified block"
         );
     }

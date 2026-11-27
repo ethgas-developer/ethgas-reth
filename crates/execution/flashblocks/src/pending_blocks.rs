@@ -278,9 +278,28 @@ impl PendingBlocks {
 
     /// Whether the seal flashblock of this pending block arrived.
     pub fn is_sealed(&self, block_number: BlockNumber) -> bool {
-        self.flashblocks.iter().any(|flashblock| {
-            flashblock.metadata.block_number == block_number && flashblock.metadata.sealed
-        })
+        self.sealed_hash(block_number).is_some()
+    }
+
+    /// The hash of this pending block as the builder sealed it: the block hash of its seal
+    /// flashblock.
+    pub fn sealed_hash(&self, block_number: BlockNumber) -> Option<B256> {
+        self.flashblocks
+            .iter()
+            .find(|flashblock| {
+                flashblock.metadata.block_number == block_number && flashblock.metadata.sealed
+            })
+            .map(|flashblock| flashblock.diff.block_hash)
+    }
+
+    /// The parent that the producer declared for this pending block: the parent hash in the base
+    /// of its first flashblock.
+    pub fn declared_parent(&self, block_number: BlockNumber) -> Option<B256> {
+        self.flashblocks
+            .iter()
+            .find(|flashblock| flashblock.metadata.block_number == block_number)
+            .and_then(|flashblock| flashblock.base.as_ref())
+            .map(|base| base.parent_hash)
     }
 
     /// Returns the payload ID for the current build attempt.

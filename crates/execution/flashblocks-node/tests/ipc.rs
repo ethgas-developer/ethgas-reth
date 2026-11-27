@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use alloy_primitives::{Address, B256, Bytes, U256, map::foldhash::HashMap};
 use alloy_rpc_types_engine::PayloadId;
-use ethgas_flashblocks_node::test_harness::FlashblocksHarness;
+use ethgas_flashblocks_node::test_harness::{FlashblocksHarness, genesis_hash};
 use ethgas_node_runner::test_utils::slot_number_at;
 use ethgas_reth_flashblocks::{
     MAX_FLASHBLOCKS_SUBSCRIPTIONS_PER_CONNECTION,
@@ -24,7 +24,7 @@ fn empty_base_payload() -> FlashBlock {
         index: 0,
         base: Some(ExecutionPayloadBaseV1 {
             parent_beacon_block_root: B256::ZERO,
-            parent_hash: B256::ZERO,
+            parent_hash: genesis_hash(),
             fee_recipient: Address::ZERO,
             prev_randao: B256::ZERO,
             block_number: 1,

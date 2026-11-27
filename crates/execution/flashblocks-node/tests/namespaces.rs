@@ -19,6 +19,7 @@ use ethgas_reth_flashblocks::payload::{
 };
 use eyre::Result;
 use reth_ethereum_primitives::Receipt;
+use reth_provider::BlockHashReader;
 use serde_json::{Value, json};
 
 const MODULES: &str = "eth,net,web3,ots,debug,trace";
@@ -42,7 +43,8 @@ impl Setup {
         self.deployment_payload_for(1)
     }
 
-    /// The base flashblock of block `number`, which deploys the counter.
+    /// The base flashblock of block `number`, on the canonical block below it, which deploys the
+    /// counter.
     fn deployment_payload_for(&self, number: u64) -> FlashBlock {
         let mut receipts = HashMap::default();
         receipts.insert(
@@ -59,7 +61,12 @@ impl Setup {
             index: 0,
             base: Some(ExecutionPayloadBaseV1 {
                 parent_beacon_block_root: B256::ZERO,
-                parent_hash: B256::ZERO,
+                parent_hash: self
+                    .harness
+                    .blockchain_provider()
+                    .block_hash(number - 1)
+                    .expect("able to read a block hash")
+                    .expect("the parent is canonical"),
                 fee_recipient: Address::ZERO,
                 prev_randao: B256::ZERO,
                 block_number: number,

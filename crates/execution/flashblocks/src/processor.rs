@@ -14,7 +14,6 @@ use alloy_consensus::{
     Header, Sealable, TxEnvelope, TxReceipt,
     transaction::{Recovered, SignerRecoverable, TransactionMeta},
 };
-use alloy_eips::BlockNumberOrTag;
 use alloy_hardforks::EthereumHardforks;
 use alloy_network::TransactionResponse;
 use alloy_primitives::{Address, B256, BlockNumber, map::foldhash::HashMap};
@@ -122,28 +121,12 @@ where
                             let new_pending_blocks = self.publishable(new_pending_blocks);
                             self.record_pending_snapshot(new_pending_blocks.as_deref());
                             self.pending_blocks.swap(new_pending_blocks);
-
-                            let mut cache = self.cache.lock().await;
-                            cache.update_canonical(block.number);
-                            let cached = cache.drain(block.number + 1);
-                            drop(cache);
-
-                            if !cached.is_empty() {
-                                debug!(
-                                    message = "replaying cached flashblocks after canonical block",
-                                    canonical_block = block.number,
-                                    cached_count = cached.len(),
-                                );
-                                for flashblock in cached {
-                                    let fb_prev = self.load_pending_or_drop_stale();
-                                    self.apply_flashblock(fb_prev, flashblock).await;
-                                }
-                            }
                         }
                         Err(e) => {
                             error!(message = "could not process canonical block", error = %e);
                         }
                     }
+                    self.cache.lock().await.update_canonical(block.number);
                 }
                 StateUpdate::Flashblock(flashblock) => {
                     debug!(
@@ -153,6 +136,42 @@ where
                     );
                     self.apply_flashblock(prev_pending_blocks, flashblock).await;
                 }
+            }
+
+            // A canonical notification lost to broadcast lag never arrives, so every update
+            // looks for a held stream whose parent the node has now.
+            self.replay_held().await;
+        }
+    }
+
+    /// Runs each held stream whose declared parent the node has, in block order.
+    async fn replay_held(&self) {
+        let held = self.cache.lock().await.held_parents();
+        for (block_number, parent_hash) in held {
+            if !self.has_block(parent_hash, block_number.saturating_sub(1)) {
+                continue;
+            }
+            let cached = self.cache.lock().await.drain(block_number);
+            debug!(
+                message = "replaying cached flashblocks on their parent",
+                block_number,
+                parent_hash = %parent_hash,
+                cached_count = cached.len(),
+            );
+            for flashblock in cached {
+                let prev_pending_blocks = self.load_pending_or_drop_stale();
+                self.apply_flashblock(prev_pending_blocks, flashblock).await;
+            }
+        }
+    }
+
+    /// Whether the node has the block `hash` at height `number`. Only canonical blocks count.
+    fn has_block(&self, hash: B256, number: BlockNumber) -> bool {
+        match self.client.header(hash) {
+            Ok(header) => header.is_some_and(|header| header.number == number),
+            Err(e) => {
+                warn!(message = "could not read a block header", block_hash = %hash, error = %e);
+                false
             }
         }
     }
@@ -316,36 +335,33 @@ where
                 self.record_pending_snapshot(new_pending_blocks.as_deref());
                 self.pending_blocks.swap(new_pending_blocks);
             }
-            Err(e) => {
-                // `collapsible_match` wants the `if` folded into a match guard, but the guard
-                // would move `flashblock` into `cache.insert(..)` while the
-                // `MissingFirstFlashblock` arm below still needs it — that does not compile.
-                #[allow(clippy::collapsible_match)]
-                match e {
-                    StateProcessorError::Provider(ProviderError::MissingCanonicalHeader {
-                        ..
-                    }) => {
-                        if self.cache.lock().await.insert(flashblock) {
-                            debug!(message = "cached flashblock pending canonical block", error = %e);
-                            return;
-                        }
+            Err(e) => match e {
+                StateProcessorError::Provider(ProviderError::MissingCanonicalHeader { .. }) => {
+                    // The builder builds on a block that the node does not have, so the pending
+                    // state is not the chain that the builder extends.
+                    if prev_pending_blocks.is_some() {
+                        self.metrics.unexpected_block_order.increment(1);
+                        warn!(
+                            message = "a flashblock builds on a block that the node does not have, dropping pending state",
+                            block_number = flashblock.metadata.block_number,
+                            flashblock_index = flashblock.index,
+                        );
+                        self.record_pending_snapshot(None);
+                        self.pending_blocks.store(None);
                     }
-                    StateProcessorError::MissingFirstFlashblock => {
-                        // Held only behind the cached flashblocks of its own stream.
-                        self.cache.lock().await.insert(flashblock);
-                        return;
+                    if self.cache.lock().await.insert(flashblock) {
+                        debug!(message = "cached flashblock pending canonical block", error = %e);
                     }
-                    _ => {}
                 }
-
-                if !matches!(
-                    e,
-                    StateProcessorError::Provider(ProviderError::MissingCanonicalHeader { .. })
-                ) {
+                StateProcessorError::MissingFirstFlashblock => {
+                    // Held only behind the cached flashblocks of its own stream.
+                    self.cache.lock().await.insert(flashblock);
+                }
+                _ => {
                     self.metrics.block_processing_error.increment(1);
                     error!(message = "could not process Flashblock", error = %e);
                 }
-            }
+            },
         }
     }
 
@@ -382,6 +398,18 @@ where
         // must use the node's real canonical height, or a lagging queue hides that pending has
         // drifted away from the tip.
         let canonical_number = self.effective_canonical_number(block.number);
+        if pending_blocks.latest_block_number() > canonical_number &&
+            !self.extends_canonical(pending_blocks, block, canonical_number)
+        {
+            self.metrics.pending_clear_reorg.increment(1);
+            warn!(
+                message = "the pending block above the canonical tip declares another parent, dropping pending state",
+                canonical_block = canonical_number,
+                declared_parent = ?pending_blocks.declared_parent(canonical_number + 1),
+            );
+            return Ok(None);
+        }
+
         let strategy = CanonicalBlockReconciler::reconcile(
             Some(pending_blocks.earliest_block_number()),
             Some(pending_blocks.latest_block_number()),
@@ -472,6 +500,30 @@ where
         }
     }
 
+    /// Whether the pending block above the canonical tip at `canonical_number` declares that tip as
+    /// its parent. Pending blocks on another block can never become canonical. When the node cannot
+    /// read the tip's hash, the reconciliation decides alone.
+    fn extends_canonical(
+        &self,
+        pending_blocks: &PendingBlocks,
+        block: &RecoveredBlock<Block>,
+        canonical_number: BlockNumber,
+    ) -> bool {
+        let canonical_hash = if canonical_number == block.number {
+            block.hash()
+        } else {
+            match self.client.block_hash(canonical_number) {
+                Ok(Some(hash)) => hash,
+                Ok(None) => return true,
+                Err(e) => {
+                    warn!(message = "could not read the canonical tip's hash", error = %e);
+                    return true;
+                }
+            }
+        };
+        pending_blocks.declared_parent(canonical_number + 1) == Some(canonical_hash)
+    }
+
     /// Counts and logs every check on which the header pending assembled for `block` fails
     /// against it. Diagnostics only: pending state is reconciled as before.
     fn compare_with_canonical(
@@ -521,7 +573,7 @@ where
             Some(pb) => pb,
             None => {
                 if flashblock.index == 0 {
-                    return self.build_pending_state(None, &vec![flashblock.clone()]);
+                    return self.start_stream(None, flashblock);
                 }
 
                 return Err(StateProcessorError::MissingFirstFlashblock);
@@ -562,24 +614,18 @@ where
             flashblock.payload_id,
         );
 
-        let first_of_next_block =
-            matches!(validation_result, SequenceValidationResult::FirstOfNextBlock);
-
         match validation_result {
-            SequenceValidationResult::NextInSequence |
-            SequenceValidationResult::FirstOfNextBlock => {
-                // We have received the next flashblock for the current block
-                // or the first flashblock for the next block
-                if first_of_next_block {
-                    // Indices are contiguous, so the last one is the count minus one.
-                    self.metrics
-                        .flashblocks_in_block
-                        .record(pending_blocks.latest_flashblock_index() as f64 + 1.0);
-                }
-
+            SequenceValidationResult::NextInSequence => {
                 let mut flashblocks = pending_blocks.get_flashblocks();
                 flashblocks.push(flashblock.clone());
                 self.build_pending_state(prev_pending_blocks, &flashblocks)
+            }
+            SequenceValidationResult::FirstOfNextBlock => {
+                // Indices are contiguous, so the last one is the count minus one.
+                self.metrics
+                    .flashblocks_in_block
+                    .record(pending_blocks.latest_flashblock_index() as f64 + 1.0);
+                self.start_stream(prev_pending_blocks, flashblock)
             }
             SequenceValidationResult::NewPayloadForCurrentBlock => {
                 debug!(
@@ -587,8 +633,7 @@ where
                     block_number = flashblock.metadata.block_number,
                     payload_id = %flashblock.payload_id,
                 );
-                // No previous snapshot: its bundle state holds the replaced payload's writes.
-                self.build_pending_state(None, &vec![flashblock.clone()])
+                self.start_stream(prev_pending_blocks, flashblock)
             }
             SequenceValidationResult::OtherPayloadForCurrentBlock => {
                 // The cache ignores the flashblocks of replaced payloads, so this payload is
@@ -611,6 +656,10 @@ where
                     flashblock_index = %flashblock.index,
                 );
                 Ok(prev_pending_blocks)
+            }
+            SequenceValidationResult::InvalidNewBlockIndex { index: 0, .. } => {
+                // A new stream of an earlier pending block, or of a block after a gap.
+                self.start_stream(prev_pending_blocks, flashblock)
             }
             SequenceValidationResult::InvalidNewBlockIndex { block_number, index: _ } => {
                 // We have received a non-zero flashblock for a new block
@@ -635,6 +684,62 @@ where
                 Ok(None)
             }
         }
+    }
+
+    /// Starts the stream that `flashblock`, an index 0, opens, on the parent block that it
+    /// declares. In this order: the pending block that the builder sealed with that hash; that
+    /// block, when the node has it; the pending block at that height without a seal flashblock,
+    /// whose hash the node cannot check. Any other parent is a block that the node does not have,
+    /// and the stream waits for it in the cache.
+    fn start_stream(
+        &self,
+        prev_pending_blocks: Option<Arc<PendingBlocks>>,
+        flashblock: &FlashBlock,
+    ) -> crate::error::Result<Option<Arc<PendingBlocks>>> {
+        let parent_number = flashblock
+            .metadata
+            .block_number
+            .checked_sub(1)
+            .ok_or(ProtocolError::GenesisFlashblock)?;
+        let parent_hash = flashblock.base.as_ref().ok_or(ProtocolError::MissingBase)?.parent_hash;
+        let pending_parent = prev_pending_blocks
+            .as_ref()
+            .filter(|pending_blocks| pending_blocks.header_for_block(parent_number).is_some());
+
+        if let Some(pending_blocks) = pending_parent &&
+            pending_blocks.sealed_hash(parent_number) == Some(parent_hash)
+        {
+            return self.build_on_pending(pending_blocks, flashblock);
+        }
+        if self.has_block(parent_hash, parent_number) {
+            return self.build_pending_state(None, &vec![flashblock.clone()]);
+        }
+        if let Some(pending_blocks) = pending_parent &&
+            !pending_blocks.is_sealed(parent_number)
+        {
+            return self.build_on_pending(pending_blocks, flashblock);
+        }
+        Err(ProviderError::MissingCanonicalHeader { block_number: parent_number }.into())
+    }
+
+    /// Runs `flashblock`, an index 0, on the pending blocks below its block. A stream of the block
+    /// after the latest one extends the previous snapshot. Any other stream replaces pending
+    /// blocks whose writes the previous bundle holds, so the blocks below it run again from the
+    /// anchor.
+    fn build_on_pending(
+        &self,
+        pending_blocks: &Arc<PendingBlocks>,
+        flashblock: &FlashBlock,
+    ) -> crate::error::Result<Option<Arc<PendingBlocks>>> {
+        let block_number = flashblock.metadata.block_number;
+        let mut flashblocks: Vec<FlashBlock> = pending_blocks
+            .get_flashblocks()
+            .into_iter()
+            .filter(|pending| pending.metadata.block_number < block_number)
+            .collect();
+        flashblocks.push(flashblock.clone());
+        let extends = block_number == pending_blocks.latest_block_number() + 1;
+        self.build_pending_state(extends.then(|| Arc::clone(pending_blocks)), &flashblocks)
     }
 
     /// Recovers every sender before execution, in parallel: the ECDSA work is the costly part of
@@ -667,17 +772,27 @@ where
         }
 
         // Every build path filters its flashblocks first; an emptied list publishes nothing.
-        let (Some(&earliest_block_number), Some(&latest_block_number)) =
-            (flashblocks_per_block.keys().next(), flashblocks_per_block.keys().next_back())
+        let (Some((&earliest_block_number, earliest_flashblocks)), Some(&latest_block_number)) =
+            (flashblocks_per_block.iter().next(), flashblocks_per_block.keys().next_back())
         else {
             return Ok(None);
         };
         let canonical_block =
             earliest_block_number.checked_sub(1).ok_or(ProtocolError::GenesisFlashblock)?;
+        // The anchor is the parent that the earliest block declares, at the height below it. A
+        // block at that height with another hash is not that parent.
+        let anchor_hash = earliest_flashblocks
+            .first()
+            .ok_or(ProtocolError::EmptyFlashblocks)?
+            .base
+            .as_ref()
+            .ok_or(ProtocolError::MissingBase)?
+            .parent_hash;
         let mut last_block_header = self
             .client
-            .header_by_number(canonical_block)
+            .header(anchor_hash)
             .map_err(|e| ProviderError::StateProvider(e.to_string()))?
+            .filter(|header| header.number == canonical_block)
             .ok_or(ProviderError::MissingCanonicalHeader { block_number: canonical_block })?;
 
         let anchor = last_block_header.clone().seal_slow();
@@ -686,7 +801,7 @@ where
 
         let state_provider = self
             .client
-            .state_by_block_number_or_tag(BlockNumberOrTag::Number(canonical_block))
+            .state_by_block_hash(anchor_hash)
             .map_err(|e| ProviderError::StateProvider(e.to_string()))?
             .into_evm_state_provider();
         let mut pending_blocks_builder = PendingBlocksBuilder::new();
@@ -1114,6 +1229,32 @@ mod tests {
         assert!(matches!(
             processor().build_pending_state(None, &vec![flashblock]),
             Err(StateProcessorError::Protocol(ProtocolError::GenesisFlashblock))
+        ));
+    }
+
+    #[test]
+    fn a_pending_block_runs_only_on_the_parent_that_it_declares() {
+        // The node has a block at the height below, but not the block that the flashblock
+        // declares.
+        let other = Header { gas_limit: 30_000_000, ..Default::default() };
+        let client = MockEthProvider::new();
+        client.add_header(other.hash_slow(), other);
+        let flashblock = FlashBlock {
+            base: Some(ExecutionPayloadBaseV1 {
+                parent_hash: B256::repeat_byte(0xee),
+                block_number: 1,
+                gas_limit: 30_000_000,
+                ..Default::default()
+            }),
+            metadata: Metadata { block_number: 1, ..Default::default() },
+            ..Default::default()
+        };
+
+        assert!(matches!(
+            processor_on(client, MAINNET.clone()).build_pending_state(None, &vec![flashblock]),
+            Err(StateProcessorError::Provider(ProviderError::MissingCanonicalHeader {
+                block_number: 0
+            }))
         ));
     }
 

@@ -14,7 +14,7 @@ use alloy_provider::Provider;
 use alloy_rpc_types_engine::PayloadId;
 use alloy_signer::SignerSync;
 use alloy_sol_types::SolCall;
-use ethgas_flashblocks_node::test_harness::FlashblocksHarness;
+use ethgas_flashblocks_node::test_harness::{FlashblocksHarness, genesis_hash};
 use ethgas_node_runner::test_utils::{Account, Minimal7702Account, slot_number_at};
 use ethgas_reth_flashblocks::payload::{
     ExecutionPayloadBaseV1, ExecutionPayloadFlashblockDeltaV1, FlashBlock, Metadata,
@@ -114,7 +114,7 @@ fn create_base_flashblock(setup: &TestSetup) -> FlashBlock {
         index: 0,
         base: Some(ExecutionPayloadBaseV1 {
             parent_beacon_block_root: B256::default(),
-            parent_hash: B256::default(),
+            parent_hash: genesis_hash(),
             fee_recipient: Address::ZERO,
             prev_randao: B256::default(),
             block_number: 1,

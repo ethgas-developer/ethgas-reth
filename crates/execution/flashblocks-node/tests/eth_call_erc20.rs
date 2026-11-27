@@ -17,7 +17,7 @@ use alloy_primitives::{Address, B256, Bytes, TxHash, U256, keccak256, map::foldh
 use alloy_provider::Provider;
 use alloy_rpc_types_engine::PayloadId;
 use alloy_sol_types::{SolCall, SolConstructor, SolValue};
-use ethgas_flashblocks_node::test_harness::FlashblocksHarness;
+use ethgas_flashblocks_node::test_harness::{FlashblocksHarness, genesis_hash};
 use ethgas_node_runner::test_utils::{
     Account, MockERC20, TransparentUpgradeableProxy, slot_number_at,
 };
@@ -110,7 +110,7 @@ impl Erc20TestSetup {
             index: 0,
             base: Some(ExecutionPayloadBaseV1 {
                 parent_beacon_block_root: B256::default(),
-                parent_hash: B256::default(),
+                parent_hash: genesis_hash(),
                 fee_recipient: Address::ZERO,
                 prev_randao: B256::default(),
                 block_number: 1,

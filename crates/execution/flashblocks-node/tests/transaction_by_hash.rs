@@ -5,7 +5,7 @@ use alloy_consensus::TxType;
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256, map::foldhash::HashMap};
 use alloy_provider::Provider;
 use alloy_rpc_types_engine::PayloadId;
-use ethgas_flashblocks_node::test_harness::FlashblocksHarness;
+use ethgas_flashblocks_node::test_harness::{FlashblocksHarness, genesis_hash};
 use ethgas_node_runner::test_utils::{Account, DoubleCounter, slot_number_at};
 use ethgas_reth_flashblocks::payload::{
     ExecutionPayloadBaseV1, ExecutionPayloadFlashblockDeltaV1, FlashBlock, Metadata,
@@ -30,7 +30,7 @@ fn base_payload(tx: Bytes) -> FlashBlock {
         index: 0,
         base: Some(ExecutionPayloadBaseV1 {
             parent_beacon_block_root: B256::ZERO,
-            parent_hash: B256::ZERO,
+            parent_hash: genesis_hash(),
             fee_recipient: Address::ZERO,
             prev_randao: B256::ZERO,
             block_number: 1,

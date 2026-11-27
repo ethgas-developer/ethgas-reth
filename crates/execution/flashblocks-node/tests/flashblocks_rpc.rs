@@ -25,7 +25,7 @@ use alloy_rpc_types_eth::{
     error::EthRpcErrorCode,
     state::{AccountOverride, StateOverride},
 };
-use ethgas_flashblocks_node::test_harness::FlashblocksHarness;
+use ethgas_flashblocks_node::test_harness::{FlashblocksHarness, genesis_hash};
 use ethgas_node_runner::test_utils::{Account, BLOCK_TIME_SECONDS, DoubleCounter, slot_number_at};
 use ethgas_reth_flashblocks::{
     FlashblocksAPI, MAX_FLASHBLOCKS_SUBSCRIPTIONS_PER_CONNECTION,
@@ -148,7 +148,7 @@ impl TestSetup {
             index: 0,
             base: Some(ExecutionPayloadBaseV1 {
                 parent_beacon_block_root: TEST_PARENT_BEACON_BLOCK_ROOT,
-                parent_hash: B256::default(),
+                parent_hash: genesis_hash(),
                 fee_recipient: Address::ZERO,
                 prev_randao: B256::default(),
                 block_number: 1,
@@ -917,7 +917,7 @@ fn logs_payload(logs: Vec<PrimitiveLog>) -> FlashBlock {
         index: 0,
         base: Some(ExecutionPayloadBaseV1 {
             parent_beacon_block_root: TEST_PARENT_BEACON_BLOCK_ROOT,
-            parent_hash: B256::default(),
+            parent_hash: genesis_hash(),
             fee_recipient: Address::ZERO,
             prev_randao: B256::default(),
             block_number: 1,
@@ -1722,7 +1722,9 @@ async fn test_get_balance_pending_falls_back_once_the_anchor_leaves_the_chain() 
 
     // A snapshot of block 2 on the paying block, whose map gives the address its own balance.
     let mut flashblock = setup.create_first_payload();
-    flashblock.base.as_mut().expect("a base payload").block_number = 2;
+    let base = flashblock.base.as_mut().expect("a base payload");
+    base.block_number = 2;
+    base.parent_hash = anchor;
     flashblock.metadata.block_number = 2;
     flashblock.metadata.new_account_balances.insert(MAP_ONLY_ADDRESS, U256::from(MAP_ONLY_BALANCE));
     setup.send_flashblock(flashblock).await?;

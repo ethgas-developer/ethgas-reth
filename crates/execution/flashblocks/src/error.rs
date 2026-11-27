@@ -34,7 +34,7 @@ pub enum ProtocolError {
 /// Errors related to state provider and infrastructure operations.
 #[derive(Debug, Clone, Eq, PartialEq, Error)]
 pub enum ProviderError {
-    /// Missing canonical header for a given block number.
+    /// The node has no canonical block at this height with the hash that the flashblock declares.
     #[error(
         "missing canonical header for block {block_number}. This can be ignored if the node has recently restarted, restored from a snapshot or is still syncing."
     )]

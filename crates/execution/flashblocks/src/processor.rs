@@ -1,6 +1,7 @@
 //! Flashblocks state processor.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     sync::{
         Arc,
@@ -641,7 +642,9 @@ where
         }
 
         // Every build path filters its flashblocks first; an emptied list publishes nothing.
-        let Some((&earliest_block_number, _)) = flashblocks_per_block.first_key_value() else {
+        let (Some(&earliest_block_number), Some(&latest_block_number)) =
+            (flashblocks_per_block.keys().next(), flashblocks_per_block.keys().next_back())
+        else {
             return Ok(None);
         };
         let canonical_block =
@@ -673,7 +676,7 @@ where
         let mut sender_recovery = Duration::ZERO;
         let mut pending_parent_hashes = Vec::new();
 
-        for (_block_number, flashblocks) in flashblocks_per_block {
+        for (block_number, flashblocks) in flashblocks_per_block {
             let base = flashblocks
                 .first()
                 .ok_or(ProtocolError::EmptyFlashblocks)?
@@ -738,7 +741,11 @@ where
                 parent_hash: base.parent_hash,
                 parent_beacon_block_root: block_env_attributes.parent_beacon_block_root,
                 ommers: &[],
-                withdrawals: None,
+                withdrawals: block
+                    .body
+                    .withdrawals
+                    .as_ref()
+                    .map(|withdrawals| Cow::Borrowed(withdrawals.as_slice())),
                 extra_data: block_env_attributes.extra_data,
                 slot_number: block_env_attributes.slot_number,
             };
@@ -913,7 +920,17 @@ where
                 pending_blocks_builder.with_account_balance(address, balance);
             }
 
-            bundle.extend(executor.into_state());
+            // A block below the latest one is finished: the next block executes on it, so its
+            // end-of-block changes (the withdrawals and the post-block system calls) enter the
+            // bundle. They enter once: a previous snapshot that finished the block holds them.
+            let finished_before =
+                prev_pending_blocks.as_ref().is_some_and(|prev| prev.is_finished(block_number));
+            let state = if block_number < latest_block_number && !finished_before {
+                executor.finish().map_err(|e| ExecutionError::EvmEnv(e.to_string()))?.state
+            } else {
+                executor.into_state()
+            };
+            bundle.extend(state);
             last_block_header = block.header.clone();
         }
 

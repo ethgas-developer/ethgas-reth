@@ -268,6 +268,13 @@ impl PendingBlocks {
         self.earliest_header.number
     }
 
+    /// Whether the bundle holds the end-of-block changes of this pending block: its withdrawals
+    /// and the post-block system calls. A block is finished once the next block executes on it.
+    #[inline]
+    pub fn is_finished(&self, block_number: BlockNumber) -> bool {
+        block_number < self.latest_block_number()
+    }
+
     /// Returns the payload ID for the current build attempt.
     #[inline]
     pub fn payload_id(&self) -> PayloadId {

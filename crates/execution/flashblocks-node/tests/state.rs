@@ -2,10 +2,12 @@
 
 #[cfg(test)]
 mod tests {
-    use alloy_consensus::{BlockBody, BlockHeader, Header, Transaction, TxType};
+    use alloy_consensus::{
+        BlockBody, BlockHeader, Header, Transaction, TxType, transaction::SignerRecoverable,
+    };
     use alloy_eips::{
-        BlockHashOrNumber, BlockNumberOrTag, Encodable2718, eip7685::EMPTY_REQUESTS_HASH,
-        eip7928::EMPTY_BLOCK_ACCESS_LIST_HASH,
+        BlockHashOrNumber, BlockNumberOrTag, Encodable2718, eip4895::Withdrawal,
+        eip7685::EMPTY_REQUESTS_HASH, eip7928::EMPTY_BLOCK_ACCESS_LIST_HASH,
     };
     use alloy_genesis::Genesis;
     use alloy_primitives::{
@@ -60,6 +62,9 @@ mod tests {
     ];
 
     const BASE_TRANSFER_RECIPIENT: Address = address!("0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+
+    /// Signs for an account that genesis does not fund.
+    const UNFUNDED_SIGNER: B256 = B256::repeat_byte(0x42);
 
     // The amount of time to wait (in milliseconds) after sending a new flashblock or canonical
     // block so it can be processed by the state processor
@@ -133,12 +138,16 @@ mod tests {
             Account { nonce, balance, bytecode_hash: basic_account.bytecode_hash }
         }
 
+        fn pending_account(&self, u: User) -> Option<AccountInfo> {
+            self.pending_account_at(self.address(u))
+        }
+
         /// The account as pending execution left it; `None` when pending execution never touched
         /// it.
-        fn pending_account(&self, u: User) -> Option<AccountInfo> {
+        fn pending_account_at(&self, address: Address) -> Option<AccountInfo> {
             let pending = self.flashblocks.get_pending_blocks();
             let bundle = pending.as_ref().expect("a snapshot is published").bundle_state();
-            bundle.account(&self.address(u)).and_then(|account| account.account_info())
+            bundle.account(&address).and_then(|account| account.account_info())
         }
 
         fn pending_storage(&self, address: Address, slot: U256) -> Option<U256> {
@@ -407,6 +416,7 @@ mod tests {
     struct FlashblockBuilder {
         transactions: Vec<Bytes>,
         receipts: HashMap<B256, Receipt>,
+        withdrawals: Vec<Withdrawal>,
         harness: TestHarness,
         canonical_block_number: Option<BlockNumber>,
         index: u64,
@@ -422,6 +432,7 @@ mod tests {
                 canonical_block_number: None,
                 transactions: Vec::new(),
                 receipts: HashMap::default(),
+                withdrawals: Vec::new(),
                 harness: harness.clone(),
                 index,
                 payload_id: PayloadId::default(),
@@ -430,6 +441,12 @@ mod tests {
 
         fn with_receipts(&mut self, receipts: HashMap<B256, Receipt>) -> &mut Self {
             self.receipts = receipts;
+            self
+        }
+
+        /// The block's withdrawals. The producer sends all of them in every flashblock.
+        fn with_withdrawals(&mut self, withdrawals: Vec<Withdrawal>) -> &mut Self {
+            self.withdrawals = withdrawals;
             self
         }
 
@@ -508,7 +525,7 @@ mod tests {
                     receipts_root: B256::default(),
                     block_hash: B256::default(),
                     gas_used: 0,
-                    withdrawals: Vec::new(),
+                    withdrawals: self.withdrawals.clone(),
                     logs_bloom: Default::default(),
                     transactions,
                     blob_gas_used: 0,
@@ -581,7 +598,24 @@ mod tests {
         reth_tracing::init_test_tracing();
         let test = TestHarness::new();
 
-        let initial_base = FlashblockBuilder::new_base(&test).build();
+        // Funded only by a withdrawal of the first block. Its tip equals its fee cap, so it pays
+        // the cap, 1,000 wei, for each unit of gas at every base fee up to the cap.
+        let spend = TransactionBuilder::default()
+            .signer(UNFUNDED_SIGNER)
+            .chain_id(test.provider.chain_spec().chain_id())
+            .to(test.address(User::Charlie))
+            .nonce(0)
+            .value(1_000)
+            .gas_limit(21_000)
+            .max_fee_per_gas(1_000)
+            .max_priority_fee_per_gas(1_000)
+            .into_eip1559();
+        let withdrawn = spend.recover_signer().expect("a signed transaction");
+        let withdrawal =
+            Withdrawal { index: 0, validator_index: 0, address: withdrawn, amount: 1_000_000 };
+
+        let initial_base =
+            FlashblockBuilder::new_base(&test).with_withdrawals(vec![withdrawal]).build();
         let initial_block_number = initial_base.metadata.block_number;
         test.send_flashblock(initial_base).await;
         assert_eq!(
@@ -598,6 +632,7 @@ mod tests {
 
         test.send_flashblock(
             FlashblockBuilder::new(&test, 1)
+                .with_withdrawals(vec![withdrawal])
                 .with_transactions(vec![test.build_transaction_to_send_eth(
                     User::Alice,
                     User::Bob,
@@ -617,6 +652,11 @@ mod tests {
             test.pending_account(User::Bob).expect("the receiver is touched").balance,
             U256::from_str("1000000000000000000100000").unwrap() /* Genesis balance (1M ETH) +
                                                                   * 100k wei received */
+        );
+        assert_eq!(
+            test.pending_account_at(withdrawn),
+            None,
+            "a block's withdrawals come after its last transaction"
         );
 
         test.send_flashblock(
@@ -650,15 +690,19 @@ mod tests {
             1,
             "the second block's base carries the first block's state"
         );
+        assert_eq!(
+            test.pending_account_at(withdrawn).map(|account| account.balance),
+            Some(withdrawal.amount_wei()),
+            "the second block executes on the first block's withdrawals"
+        );
 
         test.send_flashblock(
             FlashblockBuilder::new(&test, 1)
                 .with_canonical_block_number(initial_block_number)
-                .with_transactions(vec![test.build_transaction_to_send_eth(
-                    User::Alice,
-                    User::Bob,
-                    100_000,
-                )])
+                .with_transactions(vec![
+                    test.build_transaction_to_send_eth(User::Alice, User::Bob, 100_000),
+                    spend,
+                ])
                 .build(),
         )
         .await;
@@ -668,6 +712,22 @@ mod tests {
             test.pending_account(User::Bob).expect("the receiver is touched").balance,
             // Pending blocks stack: Bob received 100k in block N and another 100k in block N+1.
             U256::from(1000000000000000000200000u128)
+        );
+        let spent = test.pending_account_at(withdrawn).expect("the withdrawal funded the account");
+        assert_eq!(spent.nonce, 1);
+        assert_eq!(spent.balance, withdrawal.amount_wei() - U256::from(1_000 + 21_000 * 1_000));
+
+        test.send_flashblock(
+            FlashblockBuilder::new(&test, 2)
+                .with_canonical_block_number(initial_block_number)
+                .build(),
+        )
+        .await;
+
+        assert_eq!(
+            test.pending_account_at(withdrawn),
+            Some(spent),
+            "a later flashblock does not pay the withdrawal again"
         );
     }
 

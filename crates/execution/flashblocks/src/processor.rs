@@ -214,24 +214,25 @@ where
         flashblock.metadata.block_number <= canonical
     }
 
-    /// Measured from the earliest pending block, which is the bound
-    /// [`CanonicalBlockReconciler`] applies, so the two cannot disagree about which snapshots
-    /// survive. The anchor is the block below that, so it may sit `max_depth + 1` behind `best`.
-    fn is_anchored_near(&self, pending_blocks: &PendingBlocks, best: BlockNumber) -> bool {
-        best.saturating_sub(pending_blocks.earliest_block_number()) <= self.max_depth
+    /// Measured from the newest pending block. The pending blocks below it that became canonical
+    /// stay in the snapshot, so `best - earliest` is the snapshot's width, which the reconciler
+    /// bounds with a rebuild ([`ReconciliationStrategy::DepthLimitExceeded`]).
+    fn is_tip_near(&self, pending_blocks: &PendingBlocks, best: BlockNumber) -> bool {
+        best.saturating_sub(pending_blocks.latest_block_number()) <= self.max_depth
     }
 
-    /// Usable means anchored near the tip and still extending past it. Heights only: detecting
-    /// that the anchor itself was reorged out means comparing hashes against canonical history,
-    /// which belongs in payload validation, not in a staleness check on published state.
+    /// Usable means its newest block is still near the tip and still extends past it. Heights
+    /// only: detecting that the anchor itself was reorged out means comparing hashes against
+    /// canonical history, which belongs in payload validation, not in a staleness check on
+    /// published state.
     fn extends_canonical_tip(&self, pending_blocks: &PendingBlocks) -> bool {
         let Some(best) = self.canonical_tip() else { return true };
 
-        if !self.is_anchored_near(pending_blocks, best) {
+        if !self.is_tip_near(pending_blocks, best) {
             debug!(
-                message = "pending snapshot anchored too far behind canonical tip, dropping",
+                message = "pending snapshot tip too far behind canonical tip, dropping",
                 canonical_tip = best,
-                earliest_pending_block = pending_blocks.earliest_block_number(),
+                latest_pending_block = pending_blocks.latest_block_number(),
                 max_depth = self.max_depth,
             );
             return false;
@@ -261,7 +262,7 @@ where
         None
     }
 
-    /// Drops the published snapshot first when it is stranded too far behind the tip.
+    /// Drops the published snapshot first when its newest block is too far behind the tip.
     ///
     /// [`FlashblocksState`] drops stranded snapshots as notifications arrive; this covers the
     /// advances that path did not report. A snapshot that merely stopped extending the tip is
@@ -270,14 +271,13 @@ where
         let pending_blocks = self.pending_blocks.load_full()?;
 
         let Some(best) = self.canonical_tip() else { return Some(pending_blocks) };
-        if self.is_anchored_near(&pending_blocks, best) {
+        if self.is_tip_near(&pending_blocks, best) {
             return Some(pending_blocks);
         }
 
         debug!(
-            message = "pending snapshot anchored too far behind canonical tip, dropping",
+            message = "pending snapshot tip too far behind canonical tip, dropping",
             canonical_tip = best,
-            earliest_pending_block = pending_blocks.earliest_block_number(),
             latest_pending_block = pending_blocks.latest_block_number(),
             max_depth = self.max_depth,
         );

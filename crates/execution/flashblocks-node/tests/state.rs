@@ -1639,7 +1639,7 @@ mod tests {
 
         assert!(
             test.flashblocks.get_pending_blocks().is_none(),
-            "a snapshot anchored more than max_depth behind the tip must not stay readable"
+            "a snapshot whose newest block is more than max_depth behind the tip must not stay readable"
         );
     }
 
@@ -1694,6 +1694,52 @@ mod tests {
         test.flashblocks.on_canonical_block_received(&block);
 
         assert!(test.flashblocks.get_pending_blocks().is_none());
+    }
+
+    /// The builder seals each block and starts the next one on it before the node has it, and
+    /// each block lands as the exact copy that the node ran. The landed blocks stay in the pending
+    /// span, which grows by one block with each landing, past the maximum depth.
+    #[tokio::test]
+    async fn test_a_span_wider_than_the_depth_keeps_the_block_above_the_tip() {
+        reth_tracing::init_test_tracing();
+        let test = TestHarness::new();
+
+        // An empty canonical block is the exact copy of an empty pending block only, so each base
+        // flashblock loses its base transaction.
+        let base_on = |parent: &RecoveredBlock<EthBlock>| {
+            let mut base = FlashblockBuilder::new_base(&test)
+                .with_canonical_block_number(parent.number)
+                .with_parent_hash(parent.hash())
+                .build();
+            base.diff.transactions.clear();
+            base.metadata.receipts.clear();
+            base
+        };
+
+        let mut tip = test.current_canonical_block();
+        test.send_flashblock(base_on(&tip)).await;
+        // The harness allows a depth of 3: the fifth landing leaves the first pending block four
+        // blocks below the tip.
+        for _ in 0..5 {
+            let landed = test.build_canonical_block(&tip, vec![]);
+            test.send_flashblock(
+                FlashblockBuilder::new(&test, 1)
+                    .with_canonical_block_number(tip.number)
+                    .sealed(landed.hash())
+                    .build(),
+            )
+            .await;
+            test.send_flashblock(base_on(&landed)).await;
+            test.commit_canonical_block(&landed);
+            test.notify_canonical_block(&landed).await;
+            tip = landed;
+        }
+
+        assert_eq!(
+            test.flashblocks.get_pending_blocks().get_block(true).map(|block| block.header.number),
+            Some(tip.number + 1),
+            "the pending block above the canonical tip stays"
+        );
     }
 
     #[tokio::test]

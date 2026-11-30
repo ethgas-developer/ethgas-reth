@@ -51,7 +51,7 @@ RUST_LOG=info,ethgas_reth_flashblocks=debug \
 | Flag | Description | Default |
 |---|---|---|
 | `--flashblocks-url <URL>` | WebSocket endpoint streaming flashblock updates (alias `--websocket-url`). Enables flashblocks when set. | _disabled_ |
-| `--max-pending-blocks-depth <N>` | How many blocks the canonical tip can move past the first block of the pending state before the node drops that state. | `3` |
+| `--max-pending-blocks-depth <N>` | How far, in blocks, the canonical tip can move past the pending state. Past its last block by more than this, the node drops that state; past its first block by more than this, the node rebuilds the pending blocks above the tip on the tip. | `3` |
 | `--flashblocks.ping-interval <DURATION>` | Interval between upstream websocket ping frames, and also the pong deadline: a reconnect is triggered once a ping goes unanswered for one interval, so a dead upstream is detected after at most two. Accepts humantime durations (`500ms`, `5s`, `1m`). Requires `--flashblocks-url`. | `2s` |
 | `--flashblocks.fee-max-age <DURATION>` | How long the builder's inclusion fee is served after its flashblock arrived, and at most until its block is sealed, by `ethgas_inclusionPriorityFee`, `eth_maxPriorityFeePerGas`, `eth_gasPrice` and `eth_fillTransaction`. Requires `--flashblocks-url`. | `15s` |
 | `--flashblocks.fee-ceiling <GWEI>` | The highest builder inclusion fee served, in gwei; a higher one gives way to the node's own suggestion. Requires `--flashblocks-url`. | `1000` |

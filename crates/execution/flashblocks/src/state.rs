@@ -123,7 +123,7 @@ impl FlashblocksState {
         self.sync_state.get().is_some_and(|sync_state| sync_state.is_syncing())
     }
 
-    /// Drops the published snapshot when it is anchored more than `max_pending_blocks_depth`
+    /// Drops the published snapshot when its newest block is more than `max_pending_blocks_depth`
     /// blocks behind `canonical_block_number`.
     ///
     /// [`StateProcessor`] enforces the same bound, but only once it reaches the matching queue
@@ -133,27 +133,27 @@ impl FlashblocksState {
         let published = self.pending_blocks.load();
         let Some(stale) = published.as_ref() else { return };
 
-        // Measured from the earliest pending block, matching the bound the processor and the
-        // reconciler apply, so the three cannot disagree about which snapshots survive.
-        let earliest_pending_block = stale.earliest_block_number();
-        if canonical_block_number.saturating_sub(earliest_pending_block) <=
+        // Measured from the newest pending block, as the processor measures it. A snapshot wider
+        // than the depth is the reconciler's to rebuild, not this drop's.
+        let latest_pending_block = stale.latest_block_number();
+        if canonical_block_number.saturating_sub(latest_pending_block) <=
             self.max_pending_blocks_depth
         {
             return;
         }
 
         // Clear only the snapshot that was judged. The processor publishes concurrently, and
-        // anything published after the load above is anchored on a later tip than this one.
-        // Losing that race costs nothing, because an absent snapshot is always safe to serve.
+        // anything published after the load above tracks a later tip than this one. Losing that
+        // race costs nothing, because an absent snapshot is always safe to serve.
         let current = self.pending_blocks.compare_and_swap(&published, None);
         if !current.as_ref().is_some_and(|current| Arc::ptr_eq(current, stale)) {
             return;
         }
 
         debug!(
-            message = "dropping pending snapshot anchored too far behind the canonical tip",
+            message = "dropping pending snapshot whose tip is too far behind the canonical tip",
             canonical_block_number,
-            earliest_pending_block,
+            latest_pending_block,
             max_depth = self.max_pending_blocks_depth,
         );
         self.metrics.pending_drop_stale.increment(1);

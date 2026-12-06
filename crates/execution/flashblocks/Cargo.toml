@@ -75,6 +75,7 @@ reth-transaction-pool = { workspace = true, optional = true, features = ["test-u
 
 [dev-dependencies]
 ethgas-reth-flashblocks = { path = ".", features = ["test-utils"] }
+tokio = { workspace = true, features = ["test-util"] }
 rand.workspace = true
 rstest.workspace = true
 reth-db.workspace = true

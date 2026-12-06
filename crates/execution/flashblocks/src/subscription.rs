@@ -5,7 +5,7 @@ use std::{collections::HashSet, io::Read, sync::Arc, time::Duration};
 use futures_util::{SinkExt, StreamExt};
 use tokio::{
     sync::mpsc,
-    time::{Instant, interval_at},
+    time::{Instant, Interval, MissedTickBehavior, interval_at},
 };
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 use tracing::{error, info, trace, warn};
@@ -104,8 +104,7 @@ where
                         backoff = Duration::from_secs(1);
                         info!(message = "WebSocket connection established");
 
-                        let mut ping_interval =
-                            interval_at(Instant::now() + ping_period, ping_period);
+                        let mut ping_interval = ping_timer(ping_period);
                         let mut awaiting_pong_resp = false;
 
                         let (mut write, mut read) = ws_stream.split();
@@ -281,6 +280,15 @@ impl WireShape {
     }
 }
 
+/// The first ping goes out one period after the connection opens. After a stall, the late ping
+/// goes out at once and the next tick comes a full period later, so each ping has a full period
+/// for its pong.
+fn ping_timer(period: Duration) -> Interval {
+    let mut timer = interval_at(Instant::now() + period, period);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    timer
+}
+
 /// Counts what `shape` reports, and warns once for each unknown key, for the first
 /// [`MAX_WARNED_UNKNOWN_KEYS`] distinct keys.
 fn record_wire_shape(metrics: &Metrics, warned_keys: &mut HashSet<String>, shape: &WireShape) {
@@ -373,6 +381,7 @@ mod tests {
 
     use alloy_eips::eip7685::Requests;
     use alloy_primitives::{B256, Bytes, U256};
+    use tokio::time::advance;
 
     use super::*;
     use crate::payload::{ExecutionPayloadBaseV1, ExecutionPayloadFlashblockDeltaV1, InclusionFee};
@@ -654,5 +663,18 @@ mod tests {
             waits.push(backoff.as_secs());
         }
         assert_eq!(waits, [1, 2, 2, 2, 2]);
+    }
+
+    /// The feed task is not polled for two and a half periods. The late ping goes out at once, and
+    /// the next tick, which reconnects when that ping has no pong, comes a full period later.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_stall_each_ping_gets_a_full_period_for_its_pong() {
+        let period = Duration::from_secs(2);
+        let mut timer = ping_timer(period);
+        advance(period * 5 / 2).await;
+        timer.tick().await;
+        let late_ping = Instant::now();
+        timer.tick().await;
+        assert_eq!(late_ping.elapsed(), period);
     }
 }

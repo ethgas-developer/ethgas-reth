@@ -111,7 +111,7 @@ alloy-rpc-types-beacon = { version = "2.5.0", default-features = false }
 alloy-consensus = { version = "2.5.0", default-features = false }
 alloy-trie = { version = "0.9.9", default-features = false }
 alloy-provider = { version = "2.5.0" }
-alloy-hardforks = { version = "0.4.11" }
+alloy-hardforks = { version = "0.4.12" }
 alloy-rpc-client = { version = "2.5.0" }
 alloy-serde = { version = "2.5.0" }
 alloy-network = { version = "2.5.0" }

@@ -61,6 +61,7 @@ ethgas-test-utils = { path = "crates/utilities/test-utils" }
 # reth
 reth-rpc-eth-api = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0" }
 reth-rpc-eth-types = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0" }
+reth-errors = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0" }
 reth-node-api = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0" }
 reth-ethereum-cli = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0" }
 reth-rpc-convert = { git = "https://github.com/paradigmxyz/reth", tag = "v2.11.0" }

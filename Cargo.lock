@@ -3209,6 +3209,7 @@ dependencies = [
  "jsonrpsee",
  "reth-chainspec",
  "reth-db",
+ "reth-errors",
  "reth-ethereum-primitives",
  "reth-evm",
  "reth-exex",

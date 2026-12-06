@@ -30,6 +30,7 @@ ethgas-test-utils = { workspace = true, optional = true }
 # reth
 reth-node-builder.workspace = true
 reth-rpc-eth-types.workspace = true
+reth-errors.workspace = true
 reth-rpc.workspace = true
 reth-rpc-convert.workspace = true
 reth-evm.workspace = true

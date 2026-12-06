@@ -35,7 +35,8 @@ until its consensus client makes a new block canonical.
   reads the pre-confirmed block.
 
 Methods this page does not list behave as on reth. The node does not serve `eth_getProof`,
-`eth_getMultiProof` or `eth_getAccount`. They return `-32601` (method not found).
+`eth_getMultiProof` or `eth_getAccount`. They return `-32601` (method not found), and
+`eth_capabilities` reports `stateproofs` as disabled.
 `web3_clientVersion` adds an `ethgas/v<version>` segment to reth's version string.
 
 ### Account state

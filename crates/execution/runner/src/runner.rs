@@ -168,7 +168,8 @@ mod tests {
     }
 
     /// `eth_getProof`, `eth_getMultiProof` and `eth_getAccount` answer `Method not found`, and so
-    /// do the two proof methods on the engine API.
+    /// do the two proof methods on the engine API. `eth_capabilities` reports state proofs as
+    /// disabled.
     #[tokio::test]
     async fn proof_methods_are_not_served() -> Result<()> {
         let chain_spec = Arc::new(ChainSpec::from(build_test_genesis()));
@@ -193,6 +194,9 @@ mod tests {
         for method in ["eth_getProof", "eth_getMultiProof"] {
             assert!(method_not_found(&engine, method).await, "the engine API serves {method}");
         }
+        let capabilities: JsonValue = rpc.request("eth_capabilities", rpc_params![]).await?;
+        assert_eq!(capabilities["stateproofs"]["disabled"], true, "state proofs are advertised");
+        assert_eq!(capabilities["state"]["disabled"], false, "the other resources are reth's");
         let _ = fs::remove_dir_all(datadir);
         Ok(())
     }

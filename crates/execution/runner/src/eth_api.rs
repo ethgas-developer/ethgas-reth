@@ -10,6 +10,7 @@ use alloy_eips::{BlockId, BlockNumberOrTag, eip2718::WithEncoded};
 use alloy_network::Ethereum;
 use alloy_primitives::{B256, U256};
 use reth_chainspec::{ChainSpecProvider, EthereumHardforks, Hardforks};
+use reth_errors::RethResult;
 use reth_ethereum_primitives::EthPrimitives;
 use reth_evm::{ConfigureEvm, EvmEnvFor};
 use reth_node_api::{FullNodeComponents, HeaderTy, NodeTypes, PrimitivesTy};
@@ -32,8 +33,8 @@ use reth_rpc_eth_api::{
     },
 };
 use reth_rpc_eth_types::{
-    EthApiError, FeeHistoryCache, GasPriceOracle, PendingBlock, block::BlockAndReceipts,
-    builder::config::PendingBlockKind,
+    EthApiError, EthCapabilities, EthCapabilitiesResource, FeeHistoryCache, GasPriceOracle,
+    PendingBlock, block::BlockAndReceipts, builder::config::PendingBlockKind,
 };
 use reth_tasks::pool::{BlockingTaskGuard, BlockingTaskPool};
 use reth_transaction_pool::{PoolTx, TransactionOrigin};
@@ -174,6 +175,17 @@ where
     #[inline]
     fn starting_block(&self) -> U256 {
         self.inner.starting_block()
+    }
+
+    /// The node does not serve the proof methods (`remove_proof_methods`), so a client that routes
+    /// proof calls by this answer must not pick it.
+    fn capabilities(&self) -> RethResult<EthCapabilities>
+    where
+        Self: EthState,
+    {
+        let mut capabilities = EthApiSpec::capabilities(&self.inner)?;
+        capabilities.state_proofs = EthCapabilitiesResource::disabled();
+        Ok(capabilities)
     }
 }
 

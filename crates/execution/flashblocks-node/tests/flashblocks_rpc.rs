@@ -25,7 +25,9 @@ use alloy_rpc_types_eth::{
     error::EthRpcErrorCode,
     state::{AccountOverride, StateOverride},
 };
-use ethgas_flashblocks_node::test_harness::{FlashblocksHarness, genesis_hash};
+use ethgas_flashblocks_node::test_harness::{
+    FlashblockBuilder, FlashblocksBuilderTestHarness, FlashblocksHarness, genesis_hash,
+};
 use ethgas_node_runner::test_utils::{Account, BLOCK_TIME_SECONDS, DoubleCounter, slot_number_at};
 use ethgas_reth_flashblocks::{
     FlashblocksAPI, MAX_FLASHBLOCKS_SUBSCRIPTIONS_PER_CONNECTION,
@@ -1830,7 +1832,7 @@ async fn test_block_receipts_and_transaction_by_index_at_pending_describe_the_fl
     Ok(())
 }
 
-/// A snapshot and pending logs are present the whole time and must leak into no other tag.
+/// A snapshot with a log stays the whole time, and must leak into no other tag.
 #[tokio::test]
 async fn test_overrides_delegate_every_other_tag_to_reth() -> Result<()> {
     let setup = TestSetup::manual_canonical().await?;
@@ -1927,8 +1929,10 @@ async fn test_overrides_delegate_every_other_tag_to_reth() -> Result<()> {
         .get_logs(&emitter.clone().from_block(BlockNumberOrTag::Earliest).to_block(2))
         .await?;
     assert!(historical.is_empty(), "pending logs must not leak into a canonical range");
-    assert!(provider.get_logs(&emitter.clone().at_block_hash(block_1.hash())).await?.is_empty());
-    assert_eq!(provider.get_logs(&emitter.select(BlockNumberOrTag::Pending)).await?.len(), 1);
+    assert!(provider.get_logs(&emitter.at_block_hash(block_1.hash())).await?.is_empty());
+    let receipt =
+        provider.get_transaction_receipt(TRANSFER_ETH_HASH).await?.expect("the snapshot's receipt");
+    assert_eq!(receipt.logs().len(), 1, "the snapshot keeps its log");
 
     Ok(())
 }
@@ -1957,6 +1961,61 @@ async fn test_get_logs_reaches_flashblocks_only_when_to_block_is_pending() -> Re
         .await?;
     assert!(from_pending.is_empty(), "fromBlock alone must not reach flashblocks");
     assert!(provider.get_logs(&Filter::new().at_block_hash(genesis.hash())).await?.is_empty());
+
+    Ok(())
+}
+
+/// Two race slots in a row: the node imports blocks 1 and 2 after the next block started on each,
+/// and the snapshot keeps them below the pending block 3, as `Continue` does. The processor never
+/// hears of the imports here. The builder's receipts give each transfer a log of `LOG_EMITTER_A`;
+/// the chain's do not.
+#[tokio::test]
+async fn test_get_logs_to_pending_reads_the_imported_blocks_from_the_chain() -> Result<()> {
+    let mut test = FlashblocksBuilderTestHarness::new().await;
+    let transfers: Vec<_> = (0..3)
+        .map(|nonce| {
+            test.build_transaction_to_send_eth_with_nonce(Account::Alice, Account::Bob, 1, nonce)
+        })
+        .collect();
+    for (parent, transfer) in (0..).zip(&transfers) {
+        test.send_flashblock(
+            FlashblockBuilder::new_base(&test).with_canonical_block_number(parent).build(),
+        )
+        .await;
+        let mut delta = FlashblockBuilder::new(&test, 1)
+            .with_canonical_block_number(parent)
+            .with_transactions(vec![transfer.clone()])
+            .build();
+        for receipt in delta.metadata.receipts.values_mut() {
+            receipt.logs.push(make_log(LOG_EMITTER_A, vec![TEST_LOG_TOPIC_0]));
+        }
+        test.send_flashblock(delta).await;
+    }
+    for transfer in &transfers[..2] {
+        test.new_canonical_block_without_processing(vec![transfer.clone()]).await;
+    }
+    let provider = test.node.provider();
+    let emitter = Filter::new().address(LOG_EMITTER_A);
+
+    let from_latest = provider
+        .get_logs(
+            &emitter
+                .clone()
+                .from_block(BlockNumberOrTag::Latest)
+                .to_block(BlockNumberOrTag::Pending),
+        )
+        .await?;
+    assert_eq!(
+        from_latest.iter().map(|log| log.block_number).collect::<Vec<_>>(),
+        [Some(3)],
+        "no log below fromBlock, and none of the snapshot's copy of the latest block"
+    );
+    let pending = provider.get_logs(&emitter.select(BlockNumberOrTag::Pending)).await?;
+    assert_eq!(
+        pending.iter().map(|log| log.block_number).collect::<Vec<_>>(),
+        [Some(3)],
+        "an imported block is not pending"
+    );
 
     Ok(())
 }

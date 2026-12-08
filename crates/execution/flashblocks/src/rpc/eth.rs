@@ -489,6 +489,10 @@ where
         if pending_blocks.is_none() {
             return self.eth_filter.logs(filter).await;
         }
+        // Read before the historical part resolves `latest`, so that no block falls between the
+        // two parts.
+        let canonical_tip =
+            self.eth_api.provider().best_block_number().map_err(EthApiError::from)?;
 
         let mut fetched_logs = HashSet::new();
         // Get historical logs if fromBlock is not pending
@@ -510,10 +514,13 @@ where
         // Always get pending logs when toBlock is pending
         let pending_logs = pending_blocks.get_pending_logs(&filter);
 
-        // Dedup any logs from the pending state that may already have been covered in the
-        // historical logs
+        // Only the blocks above the tip are pending. The snapshot can still hold blocks up to it,
+        // which `Continue` keeps when they land as the copies the node ran: the historical part
+        // answers for those, or `fromBlock` excludes them. A block that lands after the tip was
+        // read is in both parts, and its historical logs stay.
         let deduped_pending_logs: Vec<Log> = pending_logs
             .iter()
+            .filter(|log| log.block_number.is_some_and(|number| number > canonical_tip))
             .filter(|log| !fetched_logs.contains(&(log.block_number, log.log_index)))
             .cloned()
             .collect();

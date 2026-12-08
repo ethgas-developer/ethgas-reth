@@ -171,7 +171,8 @@ N, state and calls at `pending` then do not include those transactions. They inc
 withdrawals. A call at `pending` reads 0 from `BLOCKHASH(N)` until the node imports N. The block
 methods describe N+1 alone: its `number` is the latest block's plus 2, and its `parentHash` names
 N, which the node does not have yet. N's pre-confirmed transactions stay readable by hash. In this
-window, `eth_getLogs` from `pending` to `pending` returns the logs of both blocks.
+window, `eth_getLogs` from `pending` to `pending` returns the logs of both blocks. After the node
+imports N, it returns the logs of N+1 alone.
 
 **The builder builds on a block that the node does not have.** The first flashblock of each block
 names the parent block. When the node has no block with that hash at that height, and holds no

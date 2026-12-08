@@ -103,9 +103,12 @@ sealed block.
 A numeric `fromBlock` must be at most the latest block number. A range from the pre-confirmed
 block's own number to `pending` is refused with `-32602` and `invalid block range params`.
 
-**`pending` to `pending` returns the logs of every pre-confirmed block.** In the
-[two-block window](../rpc-overview.md#at-a-block-boundary) these are the logs of two blocks; tell
-them apart by `blockNumber`.
+**`pending` to `pending` returns the logs of every pre-confirmed block,** the blocks after the
+latest block. In the [two-block window](../rpc-overview.md#at-a-block-boundary) these are the logs
+of two blocks; tell them apart by `blockNumber`.
+
+**A range that starts below `pending` returns its logs in block order:** the blocks up to the
+latest block from the chain, then the pre-confirmed blocks.
 
 **Pre-confirmed logs carry `blockHash: 0x000…0`,** because the block has no hash yet. A consumer
 that groups logs by `blockHash` puts every pre-confirmed log into one group. Group by

@@ -2,7 +2,7 @@
 
 use metrics::gauge;
 use reth_node_core::version::{
-    RethCliVersionConsts, default_reth_version_metadata, try_init_version_metadata,
+    RethCliVersionConsts, try_init_version_metadata, unknown_version_metadata,
 };
 
 /// Encapsulates versioning utilities for `ETHGas` binaries.
@@ -19,7 +19,9 @@ impl Version {
     ///
     /// Panics if unable to initialize version metadata.
     pub fn init_reth(version: &'static str, pkg_name: &'static str) {
-        let default = default_reth_version_metadata();
+        // reth's version, with `unknown` for the build data that no build script stamps: the
+        // commit, the build time, the target, the features and the profile.
+        let default = unknown_version_metadata();
         let client_version = format!("ethgas/v{version}");
 
         try_init_version_metadata(RethCliVersionConsts {

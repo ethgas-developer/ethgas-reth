@@ -247,14 +247,14 @@ impl TestHarness {
             latest_block.header.parent_beacon_block_root.unwrap_or(B256::ZERO);
         let next_timestamp = latest_block.header.timestamp + BLOCK_TIME_SECONDS;
 
+        // Amsterdam attributes also name the gas limit to aim for: the parent's keeps it.
+        let amsterdam = self.chain_spec().is_amsterdam_active_at_timestamp(next_timestamp);
         let payload_attributes = PayloadAttributes {
             timestamp: next_timestamp,
             parent_beacon_block_root: Some(parent_beacon_block_root),
             withdrawals: Some(withdrawals),
-            slot_number: self
-                .chain_spec()
-                .is_amsterdam_active_at_timestamp(next_timestamp)
-                .then(|| slot_number_at(next_timestamp)),
+            slot_number: amsterdam.then(|| slot_number_at(next_timestamp)),
+            target_gas_limit: amsterdam.then_some(latest_block.header.gas_limit),
             ..Default::default()
         };
 

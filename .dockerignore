@@ -1,6 +1,6 @@
 target/
 
-.git/
+# `.git` stays in the context: `bin/node/build.rs` stamps the commit from it.
 .gitignore
 .gitmodules
 .github/

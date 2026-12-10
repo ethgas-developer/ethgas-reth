@@ -83,6 +83,7 @@ reth-chainspec = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" 
 reth-node-builder = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
 reth-node-metrics = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
 reth-node-core = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
+reth-node-version-build = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
 reth-rpc-layer = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
 reth-tasks = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
 reth-transaction-pool = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }

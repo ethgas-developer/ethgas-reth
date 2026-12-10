@@ -14,10 +14,8 @@ test-utils = [
     "dep:alloy-signer",
     "dep:alloy-signer-local",
     "dep:jsonrpsee",
-    "dep:reth-ipc",
     "dep:reth-network-p2p",
     "dep:reth-node-core",
-    "dep:reth-rpc-api",
     "dep:reth-rpc-layer",
     "dep:tracing-subscriber",
 ]
@@ -43,12 +41,10 @@ reth-node-ethereum.workspace = true
 reth-exex.workspace = true
 reth-db = { workspace = true, features = ["test-utils"] }
 reth-ethereum-primitives.workspace = true
-reth-ipc = { workspace = true, optional = true }
 reth-network-p2p = { workspace = true, optional = true }
 reth-node-core = { workspace = true, optional = true }
 reth-primitives-traits.workspace = true
 reth-trie-common.workspace = true
-reth-rpc-api = { workspace = true, optional = true }
 reth-rpc-layer = { workspace = true, optional = true }
 reth-tasks = { workspace = true }
 tokio.workspace = true
@@ -60,7 +56,7 @@ alloy-eips = { workspace = true, features = ["std"] }
 alloy-genesis = { workspace = true, optional = true, features = ["std"] }
 alloy-primitives = { workspace = true }
 alloy-provider = { workspace = true, optional = true }
-alloy-rpc-client = { workspace = true, optional = true }
+alloy-rpc-client = { workspace = true, optional = true, features = ["ipc"] }
 alloy-rpc-types = { workspace = true }
 alloy-rpc-types-engine = { workspace = true, optional = true, features = ["std"] }
 alloy-rpc-types-eth = { workspace = true, optional = true }

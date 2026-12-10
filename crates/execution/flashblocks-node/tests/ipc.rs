@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use alloy_primitives::{Address, B256, Bytes, U256, map::foldhash::HashMap};
+use alloy_rpc_client::{ClientBuilder, IpcConnect};
 use alloy_rpc_types_engine::PayloadId;
 use ethgas_flashblocks_node::test_harness::{FlashblocksHarness, genesis_hash};
 use ethgas_node_runner::test_utils::slot_number_at;
@@ -12,8 +13,6 @@ use ethgas_reth_flashblocks::{
 };
 use eyre::Result;
 use futures_util::{SinkExt, StreamExt};
-use jsonrpsee::{core::client::SubscriptionClientT, rpc_params};
-use reth_ipc::client::IpcClientBuilder;
 use serde_json::{Value, json};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -49,24 +48,19 @@ fn empty_base_payload() -> FlashBlock {
 async fn new_flashblocks_subscription_over_ipc() -> Result<()> {
     let harness = FlashblocksHarness::new().await?;
     let path = harness.ipc_path().expect("the node serves IPC").to_owned();
-    let client = IpcClientBuilder::default().build(&path).await?;
-    let mut subscription = client
-        .subscribe::<Value, _>("eth_subscribe", rpc_params!["newFlashblocks"], "eth_unsubscribe")
-        .await?;
+    let client = ClientBuilder::default().ipc(IpcConnect::new(path)).await?;
+    let id: B256 = client.request("eth_subscribe", ("newFlashblocks",)).await?;
+    let mut subscription = client.get_subscription::<Value>(id).await?;
 
     harness.send_flashblock(empty_base_payload()).await?;
 
-    let block = tokio::time::timeout(Duration::from_secs(5), subscription.next())
-        .await?
-        .expect("the subscription is open")?;
+    let block = tokio::time::timeout(Duration::from_secs(5), subscription.recv()).await??;
     assert_eq!(block["number"], json!("0x1"));
 
     Ok(())
 }
 
-/// Each transport counts its own connections, so a WebSocket connection that holds every slot of
-/// its id does not take the slots of the IPC connection with the same id. The first connections
-/// of each transport share their ids.
+/// A WebSocket connection that holds every slot does not take the slots of an IPC connection.
 #[tokio::test]
 async fn an_ipc_connection_has_its_own_subscription_slots() -> Result<()> {
     let harness = FlashblocksHarness::new().await?;
@@ -90,14 +84,8 @@ async fn an_ipc_connection_has_its_own_subscription_slots() -> Result<()> {
 
     let path = harness.ipc_path().expect("the node serves IPC").to_owned();
     for _ in 0..8 {
-        let client = IpcClientBuilder::default().build(&path).await?;
-        client
-            .subscribe::<Value, _>(
-                "eth_subscribe",
-                rpc_params!["newFlashblockTransactions"],
-                "eth_unsubscribe",
-            )
-            .await?;
+        let client = ClientBuilder::default().ipc(IpcConnect::new(path.clone())).await?;
+        client.request::<_, B256>("eth_subscribe", ("newFlashblockTransactions",)).await?;
     }
 
     Ok(())

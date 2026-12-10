@@ -80,15 +80,14 @@ fn tipping_transfer(nonce: u64) -> Result<Bytes> {
 async fn build_payload(harness: &TestHarness) -> Result<EnginePayload> {
     let head = harness.latest_block();
     let timestamp = head.header().timestamp + BLOCK_TIME_SECONDS;
+    let amsterdam = harness.chain_spec().is_amsterdam_active_at_timestamp(timestamp);
     let attributes = PayloadAttributes {
         timestamp,
         suggested_fee_recipient: FEE_RECIPIENT,
         withdrawals: Some(vec![]),
         parent_beacon_block_root: Some(B256::ZERO),
-        slot_number: harness
-            .chain_spec()
-            .is_amsterdam_active_at_timestamp(timestamp)
-            .then(|| slot_number_at(timestamp)),
+        slot_number: amsterdam.then(|| slot_number_at(timestamp)),
+        target_gas_limit: amsterdam.then_some(head.header().gas_limit),
         ..Default::default()
     };
     let updated =
@@ -135,6 +134,7 @@ fn v5_request(envelope: &ExecutionPayloadEnvelopeV5) -> Result<ExtendedValidatio
             },
             registered_gas_limit: envelope.execution_payload.payload_inner.payload_inner.gas_limit,
             parent_beacon_block_root: B256::ZERO,
+            apply_blacklist: false,
         },
         inclusion_list: None,
         apply_blacklist: false,
@@ -154,6 +154,7 @@ fn v6_request(envelope: &ExecutionPayloadEnvelopeV6) -> Result<ExtendedValidatio
             },
             registered_gas_limit: payload.payload_inner.payload_inner.payload_inner.gas_limit,
             parent_beacon_block_root: B256::ZERO,
+            apply_blacklist: false,
         },
         inclusion_list: None,
         apply_blacklist: false,

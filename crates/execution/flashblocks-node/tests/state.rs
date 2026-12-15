@@ -25,12 +25,10 @@ mod tests {
         },
     };
     use evm2::evm::AccountInfo;
-    use reth_chain_state::{ExecutedBlock, NewCanonicalChain};
+    use reth_chain_state::{CanonicalInMemoryStateWriter, ExecutedBlock, NewCanonicalChain};
     use reth_chainspec::{ChainSpec, EthChainSpec, EthereumHardforks};
-    use reth_db::{DatabaseEnv, test_utils::TempDatabase};
     use reth_evm::database::StateProviderDatabase;
     use reth_network_p2p::sync::NoopSyncStateUpdater;
-    use reth_node_api::NodeTypesWithDBAdapter;
     use reth_provider::{AccountReader, BlockHashReader, BlockNumReader, BlockReader};
     use reth_transaction_pool::test_utils::TransactionBuilder;
     use reth_trie_common::{
@@ -41,14 +39,19 @@ mod tests {
     use reth_ethereum_primitives::{Block as EthBlock, Receipt, TransactionSigned};
     use reth_evm::{ConfigureEvm, execute::Executor};
     use reth_evm_ethereum::EthEvmConfig;
-    use reth_node_ethereum::EthereumNode;
     use reth_primitives_traits::{Account, Block, RecoveredBlock, SealedHeader};
     use reth_provider::{
         BlockWriter, ChainSpecProvider, ExecutionOutcome, LatestStateProviderRef, ProviderFactory,
-        StateProvider, StateProviderFactory, providers::BlockchainProvider,
-        test_utils::create_test_provider_factory_with_node_types,
+        StateProvider, StateProviderFactory,
+        providers::BlockchainProvider,
+        test_utils::{
+            MockNodeTypesWithDB, create_test_provider_factory_with_in_memory_state_writer,
+        },
     };
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
     use tokio::time::sleep;
 
     /// Sign the one transaction every base flashblock carries, a key per block number, so no
@@ -78,13 +81,12 @@ mod tests {
         Charlie,
     }
 
-    type NodeTypes = NodeTypesWithDBAdapter<EthereumNode, Arc<TempDatabase<DatabaseEnv>>>;
-
     #[derive(Debug, Clone)]
     struct TestHarness {
         flashblocks: Arc<FlashblocksState>,
-        provider: BlockchainProvider<NodeTypes>,
-        factory: ProviderFactory<NodeTypes>,
+        provider: BlockchainProvider<MockNodeTypesWithDB>,
+        factory: ProviderFactory<MockNodeTypesWithDB>,
+        canonical: Arc<Mutex<CanonicalInMemoryStateWriter>>,
         user_to_address: HashMap<User, Address>,
         user_to_private_key: HashMap<User, B256>,
     }
@@ -330,16 +332,10 @@ mod tests {
                     Arc::new(TrieUpdates::default().into_sorted()),
                 ),
             );
-            self.provider
-                .canonical_in_memory_state()
+            self.canonical
+                .lock()
+                .unwrap()
                 .update_chain(NewCanonicalChain::Commit { new: vec![executed] });
-
-            // `update_chain` only fills the in-memory block map. The canonical head lives in the
-            // chain info tracker, which is what `best_block_number()` reports, so set it too or
-            // every tip read stays at genesis.
-            self.provider
-                .canonical_in_memory_state()
-                .set_canonical_head(block.clone_sealed_header());
         }
 
         #[allow(clippy::needless_pass_by_ref_mut)]
@@ -386,11 +382,18 @@ mod tests {
             let genesis: Genesis =
                 serde_json::from_str(include_str!("assets/genesis.json")).unwrap();
             let chainspec = Arc::new(ChainSpec::from_genesis(genesis));
-            let factory = create_test_provider_factory_with_node_types::<EthereumNode>(chainspec);
+            let (factory, in_memory_state_writer) =
+                create_test_provider_factory_with_in_memory_state_writer(chainspec);
             assert!(reth_db_common::init::init_genesis(&factory).is_ok());
 
-            let provider =
-                BlockchainProvider::new(factory.clone()).expect("able to setup provider");
+            let canonical = CanonicalInMemoryStateWriter::new(
+                factory.chain_info_headers().expect("able to read the chain info"),
+                in_memory_state_writer,
+            );
+            let provider = BlockchainProvider::with_canonical_in_memory_state(
+                factory.clone(),
+                canonical.canonical_in_memory_state().clone(),
+            );
 
             let block = provider
                 .block(BlockHashOrNumber::Number(0))
@@ -408,6 +411,7 @@ mod tests {
                 factory,
                 flashblocks,
                 provider,
+                canonical: Arc::new(Mutex::new(canonical)),
                 user_to_address: {
                     let mut res = HashMap::default();
                     res.insert(User::Alice, alice);

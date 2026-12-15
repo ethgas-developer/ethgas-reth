@@ -123,11 +123,8 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use jsonrpsee::{
-        core::{ClientError, JsonValue, client::ClientT},
-        rpc_params,
-        types::error::METHOD_NOT_FOUND_CODE,
-    };
+    use alloy_rpc_client::RpcClient;
+    use jsonrpsee::{core::JsonValue, types::error::METHOD_NOT_FOUND_CODE};
     use reth_chainspec::ChainSpec;
     use reth_db::{ClientVersion, init_db, mdbx::DatabaseArguments, test_utils::tempdir_path};
     use reth_node_builder::{NodeBuilder, NodeConfig};
@@ -194,15 +191,17 @@ mod tests {
         for method in ["eth_getProof", "eth_getMultiProof"] {
             assert!(method_not_found(&engine, method).await, "the engine API serves {method}");
         }
-        let capabilities: JsonValue = rpc.request("eth_capabilities", rpc_params![]).await?;
+        let capabilities: JsonValue = rpc.request_noparams("eth_capabilities").await?;
         assert_eq!(capabilities["stateproofs"]["disabled"], true, "state proofs are advertised");
         assert_eq!(capabilities["state"]["disabled"], false, "the other resources are reth's");
         let _ = fs::remove_dir_all(datadir);
         Ok(())
     }
 
-    async fn method_not_found(client: &impl ClientT, method: &str) -> bool {
-        let response = client.request::<JsonValue, _>(method, rpc_params![]).await;
-        matches!(response, Err(ClientError::Call(err)) if err.code() == METHOD_NOT_FOUND_CODE)
+    async fn method_not_found(client: &RpcClient, method: &'static str) -> bool {
+        let response = client.request_noparams::<JsonValue>(method).await;
+        response.is_err_and(|err| {
+            err.as_error_resp().is_some_and(|error| error.code == i64::from(METHOD_NOT_FOUND_CODE))
+        })
     }
 }

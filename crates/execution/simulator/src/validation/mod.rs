@@ -24,11 +24,7 @@ use dashmap::DashSet;
 use derive_more::Deref;
 use ethgas_node_runner::types::EthProvider;
 use evm2::{block::BundleSource, ethereum::TxEnvelope};
-use jsonrpsee::{
-    core::{RpcResult, async_trait},
-    proc_macros::rpc,
-    types::ErrorObject,
-};
+use jsonrpsee::{core::RpcResult, proc_macros::rpc, types::ErrorObject};
 use metrics::{Gauge, gauge};
 use metrics_derive::Metrics;
 use reth_chainspec::{ChainSpecProvider, EthChainSpec, EthereumHardforks};
@@ -821,7 +817,6 @@ impl ValidationApi {
     }
 }
 
-#[async_trait]
 impl BlockSubmissionValidationApiServer for ValidationApi {
     async fn validate_builder_submission_v1(
         &self,

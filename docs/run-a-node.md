@@ -61,11 +61,10 @@ block in progress is sealed, `pending` resolves as it does
 canonical.
 
 **On a public endpoint**, size reth's `--rpc.max-connections` (500 by default) for clients that
-open connections and read nothing. The node ends such a client's flashblocks subscriptions 10 s
-after its unread messages fill the connection's network buffers, but those messages stay in the
-connection until it closes: a few MB for a connection whose subscriptions all sent their largest
-messages. reth sends no WebSocket
-ping, so put the endpoint behind a proxy that closes idle connections.
+open connections and read nothing. reth pings each WebSocket client every 30 s, and closes a
+connection that sends neither a message nor a pong for 60 s. It also closes a connection when a
+write to it takes longer than 10 s, which happens once a client stops reading and the
+connection's network buffers are full. The messages queued for that connection are dropped.
 
 ## Flashblocks endpoints
 

@@ -11,10 +11,7 @@ use alloy_rpc_types::{
     state::EvmOverrides,
 };
 use alloy_rpc_types_eth::state::StateOverride;
-use jsonrpsee::{
-    core::{RpcResult, async_trait},
-    proc_macros::rpc,
-};
+use jsonrpsee::{core::RpcResult, proc_macros::rpc};
 use jsonrpsee_types::ErrorObjectOwned;
 use reth_primitives_traits::NodePrimitives;
 use reth_provider::{
@@ -43,8 +40,7 @@ use crate::{
 };
 
 /// Eth API override trait for flashblocks integration.
-#[cfg_attr(not(test), rpc(server, namespace = "eth"))]
-#[cfg_attr(test, rpc(server, client, namespace = "eth"))]
+#[rpc(server, namespace = "eth")]
 pub trait EthApiOverride {
     /// Returns block by number, with flashblock support for pending blocks.
     #[method(name = "getBlockByNumber")]
@@ -186,7 +182,6 @@ where
     }
 }
 
-#[async_trait]
 impl<Eth, FB> EthApiOverrideServer for EthApiExt<Eth, FB>
 where
     Eth: FullEthApi<NetworkTypes = Ethereum> + Send + Sync + 'static,

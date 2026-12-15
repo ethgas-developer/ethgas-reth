@@ -18,10 +18,8 @@ use alloy_primitives::B256;
 use alloy_rpc_types_eth::{Filter, Log, pubsub::Params};
 use futures::stream;
 use jsonrpsee::{
-    ConnectionId, PendingSubscriptionSink, SubscriptionSink,
-    core::{SubscriptionResult, async_trait},
-    proc_macros::rpc,
-    server::SubscriptionMessage,
+    ConnectionId, PendingSubscriptionSink, SubscriptionSink, core::SubscriptionResult,
+    proc_macros::rpc, server::SubscriptionMessage,
 };
 use jsonrpsee_types::{ErrorObject, error::TOO_MANY_SUBSCRIPTIONS_CODE};
 use reth_rpc::eth::EthPubSub as RethEthPubSub;
@@ -420,7 +418,6 @@ impl<Eth, FB> EthPubSub<Eth, FB> {
     }
 }
 
-#[async_trait]
 impl<Eth, FB> EthPubSubApiServer for EthPubSub<Eth, FB>
 where
     Eth: RpcNodeCore + EthApiTypes + Clone + Send + Sync + 'static,
@@ -704,11 +701,37 @@ async fn pipe_latest<T, U, St, F>(
 
 #[cfg(test)]
 mod tests {
-    use jsonrpsee::{RpcModule, core::server::Subscription, rpc_params};
+    use jsonrpsee::RpcModule;
+    use serde_json::Value;
     use tokio::sync::mpsc;
     use tokio_stream::wrappers::ReceiverStream;
 
     use super::*;
+
+    /// A subscription to a module's `sub`, over a connection that buffers `buf_size` messages.
+    struct Subscription(mpsc::Receiver<String>);
+
+    impl Subscription {
+        async fn open<Context: Send + Sync + 'static>(
+            module: &RpcModule<Context>,
+            buf_size: usize,
+        ) -> Self {
+            let request = r#"{"jsonrpc":"2.0","id":0,"method":"sub","params":[]}"#;
+            let (response, notifications) =
+                module.raw_json_request(request, buf_size).await.unwrap();
+            let response: Value = serde_json::from_str(&response).unwrap();
+            assert!(!response["result"].is_null(), "{response}");
+            Self(notifications)
+        }
+
+        /// The next item, or `None` once the subscription has ended.
+        async fn next(&mut self) -> Option<serde_json::Result<u64>> {
+            let notification = self.0.recv().await?;
+            Some(serde_json::from_str::<Value>(&notification).and_then(|notification| {
+                serde_json::from_value(notification["params"]["result"].clone())
+            }))
+        }
+    }
 
     const LIMITS: SlowSubscriberLimits =
         SlowSubscriberLimits { max_queued: 2, timeout: Duration::from_millis(200) };
@@ -725,7 +748,7 @@ mod tests {
                 "sub",
                 "sub_notification",
                 "unsub",
-                move |_, pending, ctx, _| async move {
+                move |_, pending, ctx| async move {
                     let stream = ctx.lock().unwrap().take().expect("one subscription per module");
                     let sink = pending.accept().await?;
                     tokio::spawn(async move {
@@ -760,7 +783,7 @@ mod tests {
                 "sub",
                 "sub_notification",
                 "unsub",
-                move |_, pending, ctx, _| async move {
+                move |_, pending, ctx| async move {
                     let (stream, mut bursts) =
                         ctx.lock().unwrap().take().expect("one subscription per module");
                     let sink = pending.accept().await?;
@@ -794,7 +817,7 @@ mod tests {
                 "sub",
                 "sub_notification",
                 "unsub",
-                move |_, pending, ctx, _| async move {
+                move |_, pending, ctx| async move {
                     let sinks = ctx.lock().unwrap().take().expect("one subscription per module");
                     let sink = pending.accept().await?;
                     sinks.send(sink).await.unwrap();
@@ -808,8 +831,8 @@ mod tests {
     /// Reads the messages the subscription holds now, until none arrives for 100 ms.
     async fn read_queued(subscription: &mut Subscription) -> Vec<u64> {
         let mut received = Vec::new();
-        while let Ok(Some(Ok((item, _)))) =
-            tokio::time::timeout(Duration::from_millis(100), subscription.next::<u64>()).await
+        while let Ok(Some(Ok(item))) =
+            tokio::time::timeout(Duration::from_millis(100), subscription.next()).await
         {
             received.push(item);
         }
@@ -820,8 +843,8 @@ mod tests {
     async fn read_until_closed(subscription: &mut Subscription) -> Vec<u64> {
         let mut received = Vec::new();
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), subscription.next::<u64>()).await {
-                Ok(Some(Ok((item, _)))) => received.push(item),
+            match tokio::time::timeout(Duration::from_secs(2), subscription.next()).await {
+                Ok(Some(Ok(item))) => received.push(item),
                 Ok(Some(Err(err))) => panic!("{err}"),
                 Ok(None) => return received,
                 Err(_) => panic!("the subscription is still open after {received:?}"),
@@ -835,7 +858,7 @@ mod tests {
     async fn a_subscription_whose_client_does_not_read_ends() {
         let (items, rx) = mpsc::channel(16);
         let module = module(rx, false);
-        let mut subscription = module.subscribe("sub", rpc_params![], 4).await.unwrap();
+        let mut subscription = Subscription::open(&module, 4).await;
 
         for item in 0..10 {
             items.send(item).await.unwrap();
@@ -851,7 +874,7 @@ mod tests {
     async fn the_latest_stream_skips_while_the_connection_is_full_then_ends() {
         let (items, rx) = mpsc::channel(16);
         let module = module(rx, true);
-        let mut subscription = module.subscribe("sub", rpc_params![], 4).await.unwrap();
+        let mut subscription = Subscription::open(&module, 4).await;
 
         for item in 0..10 {
             items.send(item).await.unwrap();
@@ -875,7 +898,7 @@ mod tests {
     async fn the_latest_stream_waits_for_its_previous_message_to_leave_the_buffer() {
         let (items, rx) = mpsc::channel(16);
         let module = module(rx, true);
-        let mut subscription = module.subscribe("sub", rpc_params![], 8).await.unwrap();
+        let mut subscription = Subscription::open(&module, 8).await;
 
         for item in 0..6 {
             items.send(item).await.unwrap();
@@ -895,7 +918,7 @@ mod tests {
         let (items, rx) = mpsc::channel(16);
         let (bursts, bursts_rx) = mpsc::channel(16);
         let module = shared_module(rx, bursts_rx);
-        let mut subscription = module.subscribe("sub", rpc_params![], 64).await.unwrap();
+        let mut subscription = Subscription::open(&module, 64).await;
 
         items.send(0).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -918,14 +941,13 @@ mod tests {
         let (items, rx) = mpsc::channel(16);
         let (bursts, bursts_rx) = mpsc::channel(16);
         let module = shared_module(rx, bursts_rx);
-        let mut subscription = module.subscribe("sub", rpc_params![], 1024).await.unwrap();
+        let mut subscription = Subscription::open(&module, 1024).await;
 
         for round in 0..500 {
             // An item alone: it is the connection's last queued message, read before the next.
             items.send(2 * round).await.unwrap();
-            let first =
-                tokio::time::timeout(Duration::from_secs(1), subscription.next::<u64>()).await;
-            assert!(matches!(first, Ok(Some(Ok((received, _)))) if received == 2 * round));
+            let first = tokio::time::timeout(Duration::from_secs(1), subscription.next()).await;
+            assert!(matches!(first, Ok(Some(Ok(received))) if received == 2 * round));
 
             // A burst and the next item together; the client reads once both are queued.
             let item = 2 * round + 1;
@@ -934,10 +956,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(2)).await;
             let (mut got_item, mut others) = (false, 0);
             while !got_item || others < BURST {
-                match tokio::time::timeout(Duration::from_secs(1), subscription.next::<u64>()).await
-                {
-                    Ok(Some(Ok((u64::MAX, _)))) => others += 1,
-                    Ok(Some(Ok((received, _)))) => {
+                match tokio::time::timeout(Duration::from_secs(1), subscription.next()).await {
+                    Ok(Some(Ok(u64::MAX))) => others += 1,
+                    Ok(Some(Ok(received))) => {
                         assert_eq!(received, item);
                         got_item = true;
                     }
@@ -953,7 +974,7 @@ mod tests {
     async fn a_message_is_counted_before_it_is_queued() {
         let (sinks, mut accepted) = mpsc::channel(1);
         let module = sink_module(sinks);
-        let mut subscription = module.subscribe("sub", rpc_params![], 2).await.unwrap();
+        let mut subscription = Subscription::open(&module, 2).await;
         let sink = accepted.recv().await.unwrap();
         let total = Arc::new(AtomicU64::new(0));
         for item in 0..2u64 {

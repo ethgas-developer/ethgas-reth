@@ -11,6 +11,7 @@ pub use logging::{
 };
 
 mod version;
+pub use reth_node_core::reth_version_metadata;
 pub use version::Version;
 
 mod cli;

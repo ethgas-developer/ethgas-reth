@@ -859,9 +859,8 @@ where
                 slot_number: header.slot_number,
             };
 
-            let mut evm_env = evm_config
-                .next_evm_env(&last_block_header, &block_env_attributes)
-                .map_err(|e| crate::error::ExecutionError::EvmEnv(e.to_string()))?;
+            let Ok(mut evm_env) =
+                evm_config.next_evm_env(&last_block_header, &block_env_attributes);
             // The producer's base fee: its own execution used it, and the pending header shows it.
             // A base fee computed from a pending parent lacks the gas of the transactions that the
             // builder adds when it seals that parent.

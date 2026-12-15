@@ -98,6 +98,9 @@ pre-confirmed block, use `newFlashblocks`.
   subscription (about 65 KB/s) ended about 61 s after its client stopped reading. A client that
   reads more slowly than its subscription sends can lose it the same way. `eth_unsubscribe`
   answers `false` for an ended subscription.
+- The node pings each WebSocket connection every 30 s. It closes a connection that sends neither a
+  message nor a pong for 60 s. It also closes a connection when a write to it takes more than
+  10 s, as when the client stops reading. Every subscription of a closed connection ends.
 - A `pendingLogs`, `newFlashblockTransactions` or `newFlashblockBatches` subscriber that falls more
   than 32 flashblocks behind (6.4 s at the builder's 200 ms) skips the oldest without notice. To
   read what it missed, call `eth_getBlockByNumber("pending", true)` and

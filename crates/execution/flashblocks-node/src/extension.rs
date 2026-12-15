@@ -103,9 +103,7 @@ impl EthgasNodeExtension for FlashblocksExtension {
             ctx.modules.merge_configured(EthgasApiServer::into_rpc(ethgas_api))?;
 
             // Register the flashblocks-aware `eth_subscribe` endpoint in place of reth's; standard
-            // subscription kinds are proxied to reth's `EthPubSub` via the passed `eth_api`. One
-            // instance per transport: each transport numbers its connections from zero, and the
-            // per-connection subscription cap counts by connection id.
+            // subscription kinds are proxied to reth's `EthPubSub` via the passed `eth_api`.
             let eth_api = ctx.registry.eth_api().clone();
             let task_executor = ctx.node().task_executor.clone();
             let eth_pubsub = || {

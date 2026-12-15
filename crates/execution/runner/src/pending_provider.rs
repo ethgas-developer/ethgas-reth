@@ -14,8 +14,7 @@ use reth_provider::{
 };
 use reth_trie_common::{
     AccountProof, DecodedMultiProofV2, ExecutionWitnessMode, HashedPostState, HashedStorage,
-    MultiProof, MultiProofTargets, MultiProofTargetsV2, StorageMultiProof, StorageProof, TrieInput,
-    updates::TrieUpdates,
+    MultiProofTargetsV2, StorageMultiProof, StorageProof, updates::TrieUpdates,
 };
 
 /// Answers each read from the pending bundle first and from the anchor's state for the rest.
@@ -124,11 +123,6 @@ impl StateRootProvider for PendingStateProvider {
         self.anchor.state_root(state)
     }
 
-    fn state_root_from_nodes(&self, mut input: TrieInput) -> ProviderResult<B256> {
-        input.prepend(self.hashed_bundle()?);
-        self.anchor.state_root_from_nodes(input)
-    }
-
     fn state_root_with_updates(
         &self,
         hashed_state: HashedPostState,
@@ -136,14 +130,6 @@ impl StateRootProvider for PendingStateProvider {
         let mut state = self.hashed_bundle()?;
         state.extend(hashed_state);
         self.anchor.state_root_with_updates(state)
-    }
-
-    fn state_root_from_nodes_with_updates(
-        &self,
-        mut input: TrieInput,
-    ) -> ProviderResult<(B256, TrieUpdates)> {
-        input.prepend(self.hashed_bundle()?);
-        self.anchor.state_root_from_nodes_with_updates(input)
     }
 }
 
@@ -182,23 +168,8 @@ impl StorageRootProvider for PendingStateProvider {
 }
 
 impl StateProofProvider for PendingStateProvider {
-    fn proof(
-        &self,
-        mut input: TrieInput,
-        address: Address,
-        slots: &[B256],
-    ) -> ProviderResult<AccountProof> {
-        input.prepend(self.hashed_bundle()?);
-        self.anchor.proof(input, address, slots)
-    }
-
-    fn multiproof(
-        &self,
-        mut input: TrieInput,
-        targets: MultiProofTargets,
-    ) -> ProviderResult<MultiProof> {
-        input.prepend(self.hashed_bundle()?);
-        self.anchor.multiproof(input, targets)
+    fn proof(&self, _address: Address, _slots: &[B256]) -> ProviderResult<AccountProof> {
+        Err(ProviderError::UnsupportedProvider)
     }
 
     fn multiproof_v2(
@@ -211,12 +182,10 @@ impl StateProofProvider for PendingStateProvider {
 
     fn witness(
         &self,
-        mut input: TrieInput,
-        target: HashedPostState,
-        mode: ExecutionWitnessMode,
+        _target: HashedPostState,
+        _mode: ExecutionWitnessMode,
     ) -> ProviderResult<Vec<Bytes>> {
-        input.prepend(self.hashed_bundle()?);
-        self.anchor.witness(input, target, mode)
+        Err(ProviderError::UnsupportedProvider)
     }
 }
 
@@ -233,7 +202,10 @@ mod tests {
         HeaderProvider, StateProviderFactory,
         test_utils::{ExtendedAccount, MockEthProvider},
     };
-    use reth_trie_common::bundle_state::{AccountStatus, BundleAccount, StorageSlot};
+    use reth_trie_common::{
+        TrieInputSorted,
+        bundle_state::{AccountStatus, BundleAccount, StorageSlot},
+    };
 
     use super::*;
     use crate::test_utils::{
@@ -456,8 +428,7 @@ mod tests {
         let root = block.state_root();
         assert_eq!(pending.state_root(HashedPostState::default())?, root);
         assert_eq!(pending.state_root_with_updates(HashedPostState::default())?.0, root);
-        assert_eq!(pending.state_root_from_nodes(TrieInput::default())?, root);
-        assert_eq!(pending.state_root_from_nodes_with_updates(TrieInput::default())?.0, root);
+        assert_eq!(pending.state_root_from_nodes_with_updates(TrieInputSorted::default())?.0, root);
 
         // A later change lands on top of the bundle, as a simulated block's does.
         let later = HashedPostState::default()
@@ -491,30 +462,6 @@ mod tests {
             pending.storage_multiproof(counter, &keys, HashedStorage::default())?,
             sealed.storage_multiproof(counter, &keys, HashedStorage::default())?
         );
-        assert_eq!(
-            pending.proof(TrieInput::default(), counter, &keys)?,
-            sealed.proof(TrieInput::default(), counter, &keys)?
-        );
-        let targets =
-            || MultiProofTargets::account_with_slots(keccak256(counter), keys.map(keccak256));
-        assert_eq!(
-            pending.multiproof(TrieInput::default(), targets())?,
-            sealed.multiproof(TrieInput::default(), targets())?
-        );
-        let counter_account = sealed.basic_account(&counter)?;
-        let witness = |provider: &dyn StateProvider| -> ProviderResult<Vec<Bytes>> {
-            let target = HashedPostState::default()
-                .with_accounts([(keccak256(counter), counter_account)])
-                .with_storages([(
-                    keccak256(counter),
-                    HashedStorage::from_iter([(keccak256(slot(1)), U256::from(8))]),
-                )]);
-            let mut nodes =
-                provider.witness(TrieInput::default(), target, ExecutionWitnessMode::Legacy)?;
-            nodes.sort();
-            Ok(nodes)
-        };
-        assert_eq!(witness(&pending)?, witness(&*sealed)?);
 
         Ok(())
     }

@@ -9,10 +9,7 @@ use alloy_eips::BlockId;
 use alloy_network::Ethereum;
 use alloy_primitives::U256;
 use alloy_rpc_types::TransactionRequest;
-use jsonrpsee::{
-    core::{RpcResult, async_trait},
-    proc_macros::rpc,
-};
+use jsonrpsee::{core::RpcResult, proc_macros::rpc};
 use jsonrpsee_types::ErrorObject;
 use reth_ethereum_primitives::{EthPrimitives, TransactionSigned};
 use reth_provider::BlockNumReader;
@@ -28,8 +25,7 @@ use crate::{
     traits::FlashblocksAPI,
 };
 
-#[cfg_attr(not(test), rpc(server, namespace = "ethgas"))]
-#[cfg_attr(test, rpc(server, client, namespace = "ethgas"))]
+#[rpc(server, namespace = "ethgas")]
 pub trait EthgasApi {
     /// The fee that clears the builder's gate for the next flashblock, or the node's own
     /// suggestion.
@@ -39,8 +35,7 @@ pub trait EthgasApi {
 
 /// `eth_maxPriorityFeePerGas` and `eth_gasPrice` served from the builder's inclusion fee, with the
 /// node's own values as fallback.
-#[cfg_attr(not(test), rpc(server, namespace = "eth"))]
-#[cfg_attr(test, rpc(server, client, namespace = "eth"))]
+#[rpc(server, namespace = "eth")]
 pub trait EthFeeOverride {
     /// Returns the value of `ethgas_inclusionPriorityFee` as a bare quantity.
     #[method(name = "maxPriorityFeePerGas")]
@@ -118,7 +113,6 @@ where
     }
 }
 
-#[async_trait]
 impl<Eth, FB> EthgasApiServer for EthgasApiExt<Eth, FB>
 where
     Eth: FullEthApi + Send + Sync + 'static,
@@ -130,7 +124,6 @@ where
     }
 }
 
-#[async_trait]
 impl<Eth, FB> EthFeeOverrideServer for EthgasApiExt<Eth, FB>
 where
     Eth: FullEthApi<NetworkTypes = Ethereum>

@@ -3,17 +3,15 @@
 use std::{fmt, marker::PhantomData, sync::Arc};
 
 use alloy_eips::eip7685::{Requests, RequestsOrHash};
-use alloy_primitives::B256;
+use alloy_primitives::{B128, B256};
+use alloy_rpc_client::{ClientBuilder, IpcConnect, RpcClient};
 use alloy_rpc_types_engine::{
     ExecutionPayloadEnvelopeV4, ExecutionPayloadEnvelopeV5, ExecutionPayloadEnvelopeV6,
     ExecutionPayloadV3, ForkchoiceState, ForkchoiceUpdated, PayloadAttributes, PayloadId,
     PayloadStatus,
 };
 use eyre::Result;
-use jsonrpsee::core::client::SubscriptionClientT;
 use reth_chainspec::{ChainSpec, EthereumHardforks};
-use reth_node_ethereum::EthEngineTypes;
-use reth_rpc_api::EngineApiClient;
 use reth_rpc_layer::JwtSecret;
 use tracing::debug;
 
@@ -28,11 +26,11 @@ pub enum EngineAddress {
 
 /// Abstraction over engine transports.
 pub trait EngineProtocol: Send + Sync {
-    /// Build a subscription-capable client for the Engine API.
+    /// Build a client for the Engine API.
     fn client(
         jwt: JwtSecret,
         address: EngineAddress,
-    ) -> impl std::future::Future<Output = impl SubscriptionClientT + Send + Sync + Unpin + 'static> + Send;
+    ) -> impl std::future::Future<Output = RpcClient> + Send;
 }
 
 /// Implementation of [`EngineProtocol`] that talks to the Engine API over IPC.
@@ -40,13 +38,10 @@ pub trait EngineProtocol: Send + Sync {
 pub struct IpcEngine;
 
 impl EngineProtocol for IpcEngine {
-    async fn client(
-        _: JwtSecret,
-        address: EngineAddress,
-    ) -> impl SubscriptionClientT + Send + Sync + Unpin + 'static {
+    async fn client(_: JwtSecret, address: EngineAddress) -> RpcClient {
         let EngineAddress::Ipc(path) = address;
-        reth_ipc::client::IpcClientBuilder::default()
-            .build(&path)
+        ClientBuilder::default()
+            .ipc(IpcConnect::new(path))
             .await
             .expect("Failed to create ipc client")
     }
@@ -83,11 +78,12 @@ impl EnginePayload {
     }
 }
 
-/// Thin wrapper around a typed Engine API client.
+/// Thin wrapper around an Engine API client.
 ///
-/// It speaks the method versions each fork requires, from the chain spec: `forkchoiceUpdatedV4`
-/// everywhere, `getPayloadV4` and `newPayloadV4` before Osaka, `getPayloadV5` and
-/// `newPayloadV4` on Osaka, `getPayloadV6` and `newPayloadV5` from Amsterdam.
+/// It speaks the method versions each fork requires, from the chain spec: `forkchoiceUpdatedV3`
+/// with payload attributes before Amsterdam and `forkchoiceUpdatedV4` otherwise, `getPayloadV4`
+/// and `newPayloadV4` before Osaka, `getPayloadV5` and `newPayloadV4` on Osaka, `getPayloadV6`
+/// and `newPayloadV5` from Amsterdam.
 pub struct EngineApi<P: EngineProtocol = IpcEngine> {
     address: EngineAddress,
     jwt_secret: JwtSecret,
@@ -115,7 +111,7 @@ impl<P: EngineProtocol> fmt::Debug for EngineApi<P> {
 }
 
 impl<P: EngineProtocol> EngineApi<P> {
-    async fn client(&self) -> impl SubscriptionClientT + Send + Sync + Unpin + 'static + use<P> {
+    async fn client(&self) -> RpcClient {
         P::client(self.jwt_secret, self.address.clone()).await
     }
 
@@ -127,18 +123,13 @@ impl<P: EngineProtocol> EngineApi<P> {
     ) -> Result<EnginePayload> {
         debug!(payload_id = %payload_id, "Fetching payload");
         let client = self.client().await;
+        let params = (payload_id,);
         Ok(if self.chain_spec.is_amsterdam_active_at_timestamp(timestamp) {
-            EnginePayload::V6(
-                EngineApiClient::<EthEngineTypes>::get_payload_v6(&client, payload_id).await?,
-            )
+            EnginePayload::V6(client.request("engine_getPayloadV6", params).await?)
         } else if self.chain_spec.is_osaka_active_at_timestamp(timestamp) {
-            EnginePayload::V5(
-                EngineApiClient::<EthEngineTypes>::get_payload_v5(&client, payload_id).await?,
-            )
+            EnginePayload::V5(client.request("engine_getPayloadV5", params).await?)
         } else {
-            EnginePayload::V4(
-                EngineApiClient::<EthEngineTypes>::get_payload_v4(&client, payload_id).await?,
-            )
+            EnginePayload::V4(client.request("engine_getPayloadV4", params).await?)
         })
     }
 
@@ -151,26 +142,28 @@ impl<P: EngineProtocol> EngineApi<P> {
         debug!("Submitting new payload");
         let client = self.client().await;
         let requests = RequestsOrHash::Requests(payload.execution_requests().clone());
+        let no_blobs: Vec<B256> = vec![];
         Ok(match payload {
             EnginePayload::V6(envelope) => {
-                EngineApiClient::<EthEngineTypes>::new_payload_v5(
-                    &client,
-                    envelope.execution_payload,
-                    vec![],
-                    parent_beacon_block_root,
-                    requests,
-                )
-                .await?
+                client
+                    .request(
+                        "engine_newPayloadV5",
+                        (envelope.execution_payload, no_blobs, parent_beacon_block_root, requests),
+                    )
+                    .await?
             }
             payload => {
-                EngineApiClient::<EthEngineTypes>::new_payload_v4(
-                    &client,
-                    payload.payload_v3().clone(),
-                    vec![],
-                    parent_beacon_block_root,
-                    requests,
-                )
-                .await?
+                client
+                    .request(
+                        "engine_newPayloadV4",
+                        (
+                            payload.payload_v3().clone(),
+                            no_blobs,
+                            parent_beacon_block_root,
+                            requests,
+                        ),
+                    )
+                    .await?
             }
         })
     }
@@ -183,18 +176,21 @@ impl<P: EngineProtocol> EngineApi<P> {
         payload_attributes: Option<PayloadAttributes>,
     ) -> Result<ForkchoiceUpdated> {
         debug!("Updating forkchoice (current: {current_head}, new: {new_head})");
-        let result = EngineApiClient::<EthEngineTypes>::fork_choice_updated_v4(
-            &self.client().await,
-            ForkchoiceState {
-                head_block_hash: new_head,
-                safe_block_hash: current_head,
-                finalized_block_hash: current_head,
-            },
-            payload_attributes,
-            None,
-        )
-        .await;
-
-        Ok(result?)
+        let state = ForkchoiceState {
+            head_block_hash: new_head,
+            safe_block_hash: current_head,
+            finalized_block_hash: current_head,
+        };
+        let client = self.client().await;
+        let before_amsterdam = payload_attributes.as_ref().is_some_and(|attributes| {
+            !self.chain_spec.is_amsterdam_active_at_timestamp(attributes.timestamp)
+        });
+        Ok(if before_amsterdam {
+            client.request("engine_forkchoiceUpdatedV3", (state, payload_attributes)).await?
+        } else {
+            client
+                .request("engine_forkchoiceUpdatedV4", (state, payload_attributes, None::<B128>))
+                .await?
+        })
     }
 }
